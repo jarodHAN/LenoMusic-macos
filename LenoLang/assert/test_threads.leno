@@ -1,0 +1,222 @@
+// threads 模块测试
+
+import threads
+
+// 线程函数：计算累加和
+func sum_worker(any n) {
+    var sum = 0
+    if n is int {
+        for n to var i {
+            sum = sum + i
+        }
+    }
+    return sum
+}
+
+// 线程函数：通过 channel 发送数据
+func channel_worker(any ch) {
+    if ch is Channel {
+        ch.send("hello")
+        ch.send(42)
+        ch.send(3.14)
+        ch.close()
+    }
+}
+
+// ---- 子线程里"建 struct / 用语言特性"的两个 worker（2026-09-27 从 examples/threads 收编）----
+// 为什么要钉：脚本 struct 的**分配**发生在子线程 ⇒ 走的是该线程自己的堆/GC 路径；
+//   "子线程里 new struct 会不会卡死/崩"是这条路径唯一的回归点（原示例只 print、无人校验）。
+struct TPoint {
+    int x = 0
+    int y = 0
+}
+
+func struct_worker(int seed) {
+    TPoint p = new TPoint()
+    p.x = seed
+    p.y = seed * 2
+    return p.x + p.y
+}
+
+func fib_local(int n): int {
+    if n < 2 { return n }
+    return fib_local(n - 1) + fib_local(n - 2)
+}
+
+// 子线程里同时用 dict / array / 递归（原 test_comprehensive 的独有覆盖点，抽一条代表性的）
+// 跨线程 dict 克隆的回归 worker（实例三十五）：字典型 + 整数键型（后者走数组部分）
+func send_dict_worker(any ch) {
+    if ch is Channel {
+        ch.send({k: "ok", a: 1, b: 2})
+    }
+}
+
+func send_int_dict_worker(any ch) {
+    if ch is Channel {
+        var d = {}
+        d.set(0, "a")
+        d.set(1, "b")
+        d.set(2, "c")
+        d.set(3, "d")
+        d.set(4, "e")
+        d.set(5, "f")
+        ch.send(d)
+    }
+}
+
+func lang_worker(any n) {
+    var d = {"a": 1, "b": 2}
+    var arr = [1, 2, 3]
+    int acc = 0
+    for arr to v { acc = acc + v }
+    if n is int { acc = acc + fib_local(n) }
+    return acc + d.len()
+}
+
+main()
+{
+    // 测试1: 创建线程并使用 join
+    var t1 = threads.start(sum_worker, 10)
+    assert_eq(t1 != null, true)
+
+    var result = t1.join()
+    print("线程1结果: " + result)
+    assert_eq(result, 45)  // 0+1+2+3+4+5+6+7+8+9 = 45
+
+    // 测试2: 线程状态
+    var t2 = threads.start(func() {
+        return 100
+    })
+    var state1 = t2.state()
+    print("线程2状态: " + state1)
+    // 线程可能已经完成，所以状态可能是 "done" 或 "running"
+    assert_eq(state1 == "running" or state1 == "done", true)
+
+    t2.join()
+    var state2 = t2.state()
+    print("线程2完成后状态: " + state2)
+    assert_eq(state2, "done")
+
+    // 测试3: 创建 channel + is Channel 类型收窄
+    var ch = threads.channel(10)
+    assert_eq(ch != null, true)
+    if ch is Channel {
+        // 测试4: channel 发送和接收（类型收窄后可调用方法）
+        var t3 = threads.start(channel_worker, ch)
+
+        var msg1 = ch.receive()
+        print("收到1: " + msg1)
+        assert_eq(msg1, "hello")
+
+        var msg2 = ch.receive()
+        print("收到2: " + msg2)
+        assert_eq(msg2, 42)
+
+        var msg3 = ch.receive()
+        print("收到3: " + msg3)
+        assert_eq(msg3, 3.14)
+
+        t3.join()
+    }
+
+    // 测试5: 多个线程并行执行
+    var t4 = threads.start(sum_worker, 5)
+    var t5 = threads.start(sum_worker, 5)
+    var t6 = threads.start(sum_worker, 5)
+
+    var r4 = t4.join()
+    var r5 = t5.join()
+    var r6 = t6.join()
+
+    print("多个线程结果: " + r4 + ", " + r5 + ", " + r6)
+    assert_eq(r4, 10)  // 0+1+2+3+4 = 10
+    assert_eq(r5, 10)
+    assert_eq(r6, 10)
+
+    // 测试6: channel.try_send 非阻塞发送（channel未满时成功）+ is Channel 类型收窄
+    var ch2 = threads.channel(2)
+    if ch2 is Channel {
+        var ok1 = ch2.try_send("msg1")
+        assert_eq(ok1, true)
+        var ok2 = ch2.try_send("msg2")
+        assert_eq(ok2, true)
+        // channel已满，try_send应返回false
+        var ok3 = ch2.try_send("msg3")
+        assert_eq(ok3, false)
+
+        // 测试7: channel.try_receive 非阻塞接收
+        var r1 = ch2.try_receive()
+        assert_eq(r1, "msg1")
+        var r2 = ch2.try_receive()
+        assert_eq(r2, "msg2")
+        // channel已空，try_receive应返回null
+        var r3 = ch2.try_receive()
+        assert_eq(r3, null)
+
+        // 测试8: try_send到已关闭的channel返回false
+        ch2.close()
+        var ok4 = ch2.try_send("closed")
+        assert_eq(ok4, false)
+    }
+
+    // ---- 类型契约（v3.2.6 / ★ 2026-10-12 TH4 更新）----
+    //   `threads.sleep()` / `Channel.send()` / `Channel.close()` 返回 `null`（实现都是 val_null）。
+    //   ⚠ 旧注释写「`receive()` / `try_receive()` 保持 any 不是偷懒：语言里没有 `Channel[T]` 标注」
+    //     ✗ —— **2026-10-12（TH4）起语言里有了**：`Channel[int] ch` 的 `ch.receive()` 就是 `int` ✓
+    //     （元素走 element_type 槽，语法照 `Ptr[T]`；裸 `Channel` 才回落 any ✓）
+    //   ⚠ 但 `try_receive()` **仍然**是 any ✓ 且是有意的：空通道它给 `null` ⇒ 说它是 T 就是撒谎
+    //     （要精确得先有"可空元素"的表示 —— 独立需求）。判据在 `assert\test_channel_generic.leno`。
+    assert_eq(threads.sleep(0), null)
+    var contract_ch = threads.channel(1)
+    assert_eq(contract_ch.send(1), null)
+    assert_eq(contract_ch.close(), null)
+
+    // ---- 从 examples/threads 收编（2026-09-27）----
+    // ① 两个子线程并行 `new` struct 并用字段（断言返回值，原示例只 print）
+    var sp1 = threads.start(struct_worker, 1)
+    var sp2 = threads.start(struct_worker, 10)
+    assert_eq(sp1.join(), 3)          // 1 + 1*2
+    assert_eq(sp2.join(), 30)         // 10 + 10*2
+
+    // ② 子线程里用 dict / array / 递归：6(=1+2+3) + fib(10)=55 + d.len()=2 ⇒ 63
+    var lw = threads.start(lang_worker, 10)
+    assert_eq(lw.join(), 63)
+    assert_eq(fib_local(10), 55)      // 对照：主线程同函数同结果（隔离性）
+
+    // ---- 跨线程传 dict 的**克隆正确性**（2026-09-28；实例三十五）----
+    //   背景：`value_clone_for_channel` 的 dict 分支有两处错（数组部分**越界直写** + 把 `acount`
+    //   当槽数累加）⇒ ①偶发 0xC0000374 堆损坏（fix 前 fixture 6/8、cs2.leno 6/6；
+    //   见 assert/fixture_thread_cstruct_crash.leno）②**确定性**地把收下侧 dict 的 len() 写坏。
+    //   这里用两条**确定性**判据把它钉住：字典型（11 → 3）与**整数键**型（走数组部分那条越界路径）。
+    var dch = threads.channel(4)
+    var dt = threads.start(send_dict_worker, dch)
+    if dch is Channel {
+        var got = dch.receive()
+        if got is Dict {                        // 守卫要在**同一个块里**才收窄（断言不能代替守卫）
+            assert_eq(got.len(), 3)             // 修复前是 11（acount 被写坏）
+            assert_eq(_str(got["k"]), "ok")     // 裸 Dict 收窄后元素仍是 any ⇒ 用 _str/_int 转换
+            assert_eq(_int(got["a"]), 1)
+            assert_eq(_int(got["b"]), 2)
+        } else {
+            assert_true(false, "跨线程收到的应当是 dict")
+        }
+    }
+    dt.join()
+
+    // 整数键 0..5 ⇒ 源字典**数组部分**长到 ≥8 槽 ⇒ 正是原来越界写的那条路径
+    var ich = threads.channel(4)
+    var it = threads.start(send_int_dict_worker, ich)
+    if ich is Channel {
+        var got2 = ich.receive()
+        if got2 is Dict {
+            assert_eq(got2.len(), 6)
+            assert_eq(_str(got2[0]), "a")
+            assert_eq(_str(got2[5]), "f")
+        } else {
+            assert_true(false, "跨线程收到的应当是 dict（整数键）")
+        }
+    }
+    it.join()
+
+    print("test_threads passed")
+}

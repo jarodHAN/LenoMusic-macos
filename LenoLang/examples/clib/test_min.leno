@@ -1,0 +1,11 @@
+import ffi
+
+clib msvcrt {
+    // ⚠ 2026-09-28 修示例：同 test_basic.leno —— clib 形参要用 `str8`，不能用 `string`
+    i32 strlen(str8 s)
+}
+
+main() {
+    msvcrt lib = ffi.load(if _os() == "windows" then "msvcrt.dll" else "libc.so.6")
+    lib.strlen("hello")
+}

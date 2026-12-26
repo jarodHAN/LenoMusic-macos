@@ -1,0 +1,505 @@
+// 警告类诊断回归（2026-10-10 新增）
+//
+// 为什么要有这个文件：套件原本只有「**必须编译失败**」的入口（`ce.expect_error` ✗），
+//   而"漏写 return / 不可达代码"这类诊断是**警告** —— 编译**成功**（exit=0）✓ ⇒
+//   它们在套件里表达不出来 ✗。实测后果：`WARN_UNUSED_VAR` / `WARN_UNREACHABLE`
+//   在 leno_types.h 里有枚举、在 error.c 里有名字表，却**全仓零调用点** ✗
+//   （= 检查根本没实现，也永远不会有人发现 ✓）。⇒ 本文件 + `ce.expect_warning`
+//   补上"警告也能被钉住"这条入口 ✓。
+//
+// 本文件覆盖的两条检查（都是本轮体检发现"静默放过"后实现的 ✓）：
+//   A. `[漏写 return]`（WARN_MISSING_RETURN ✓）：函数声明了返回类型却存在走到底的路径。
+//      实测危害：调用点**静默拿到 null** ✗（不报错、不警告 ⇒ 极难查 ✓）。
+//   B. `[不可达代码]`（WARN_UNREACHABLE ✓）：终止语句（return/throw/break/continue）后面
+//      紧邻的语句永远不会执行。
+//
+// ⚠ 一半的用例是**防误报对照**（"不该报"✓）：新检查最容易在大代码库上刷屏 ✗ ——
+//   实测过一次：A 的初版在 SDL3 上刷出 **254 条全误报** ✗（根因：没排除 void 函数
+//   在 AST 里的 `TYPE_INFER` 占位 ✓），第二版又被 `try/catch { return ... }` 这种
+//   完全正确的写法误报 ✗。这两条都已修 ✓ 并在这里钉住 ✓。
+
+import dirs
+import files
+import strings
+
+// 起编译器子进程 + 判据的共享工具（命令行拼接、失败判据的唯一实现，见 S7）
+import "helpers/compiler.leno" as ce
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_diag_warnings")
+    // 先清一次：上次若中途断言失败会留下工作目录与 .lenocache，
+    // 而"应当编译成功"的对照用例一旦命中旧缓存就直接过 ⇒ 回归就验不出来了 ✓
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    // ==================== A. 漏写 return ====================
+
+    // A1：`if` 没有 else ⇒ 存在"走到底"的路径 ⇒ 必须报，且落在**函数声明行**（第 1 行）
+    var p1 = dirs.join(work, "missing_return_if.leno")
+    files.write(p1,
+        "func half(int x): int {\n"
+        + "    if x > 0 { return x }\n"
+        + "}\n"
+        + "\n"
+        + "main() { print(_str(half(1)) + \"\\n\") }\n")
+    ce.expect_warning(p1, "漏写 return：if 无 else", "[漏写 return]", 1)
+
+    // A2（防误报 ✓）：**末尾 return 之后压着死代码**时，不能报"漏写 return" ✗
+    //   钉的是本轮修掉的一个自误报：块内原先只看"最后一条语句" ⇒ 被死代码骗 ⇒
+    //   `func f(): int { return 1; print("dead") }` 被误判成漏 return ✗
+    //   （现改成**正序扫、任一条必然离开即算离开** ✓；那句死代码由 B 单独提示 ✓）
+    var p2 = dirs.join(work, "dead_after_return.leno")
+    files.write(p2,
+        "func f(): int {\n"
+        + "    return 1\n"
+        + "    print(\"dead\\n\")\n"
+        + "}\n"
+        + "\n"
+        + "main() { print(_str(f()) + \"\\n\") }\n")
+    var o2 = ce.expect_warning(p2, "不可达：return 后有死代码", "[不可达代码]", 3)
+    ce.expect_no_warning(o2, "不可达：return 后有死代码（不该连带报漏 return）", "[漏写 return]")
+
+    // A3（防误报 ✓）：`try { ... return ... } catch { ... return ... }` 是**正确**写法 ⇒
+    //   两边都必然离开 ⇒ 不该报 ✗（本仓 sdl_table 的 to_float / is_number_str 就是它 ✓
+    //   初版把这种写法全报成漏 return ⇒ 警告数从个位数顶到 200+ ✗）
+    var p3 = dirs.join(work, "try_both_return.leno")
+    files.write(p3,
+        "func pick(int n): int {\n"
+        + "    try {\n"
+        + "        return n + 1\n"
+        + "    } catch {\n"
+        + "        return 0\n"
+        + "    }\n"
+        + "}\n"
+        + "\n"
+        + "main() { print(_str(pick(1)) + \"\\n\") }\n")
+    var o3 = ce.expect_ok(p3, "对照组：try/catch 两支都 return", "")
+    ce.expect_no_warning(o3, "对照组：try/catch 两支都 return", "[漏写 return]")
+
+    // A4（对照 ✓）：`if / else` 两支都 return ⇒ 必然离开 ⇒ 不该报 ✗（钉 if-else 规则 ✓）
+    var p4 = dirs.join(work, "if_else_both_return.leno")
+    files.write(p4,
+        "func sign(int n): int {\n"
+        + "    if n > 0 {\n"
+        + "        return 1\n"
+        + "    } else {\n"
+        + "        return -1\n"
+        + "    }\n"
+        + "}\n"
+        + "\n"
+        + "main() { print(_str(sign(1)) + \"\\n\") }\n")
+    var o4 = ce.expect_ok(p4, "对照组：if/else 两支都 return", "")
+    ce.expect_no_warning(o4, "对照组：if/else 两支都 return", "[漏写 return]")
+
+    // A5 ★ 2026-10-10 修（**原来这里钉的是"仍会误报"** ✗ 现在改成"不该报" ✓）
+    //   `while true { … }` 恒真 + **本层没有 break** ⇒ 控制流**永远落不到循环之后** ✓
+    //   （要么在里面 return/throw 走掉 ✓、要么一直转下去 ✓）⇒ 不该报"漏写 return" ✓
+    //   ⚠ 教训（值得留着）：当初把"我没实现"写成了"这是设计取舍" ✗ —— 这条误报害得
+    //     一轮体检的结论**虚高** ✓（报了"LenoMusic 3 / LenoTrae 29 条真命中"✗，
+    //     查下去 26 条在框架、6 条是 `:void` / `while true` ✓ **全是本检查自己的误报** ✗）
+    var p5 = dirs.join(work, "while_true_return.leno")
+    files.write(p5,
+        "func f(): int {\n"
+        + "    while true {\n"
+        + "        return 7\n"
+        + "    }\n"
+        + "}\n"
+        + "\n"
+        + "main() { print(_str(f()) + \"\\n\") }\n")
+    var o5 = ce.expect_ok(p5, "while true + 无 break ⇒ 不报（原先误报）", "7")
+    ce.expect_no_warning(o5, "while true + 无 break", "[漏写 return]")
+
+    // A6（对照 ✓）：`while true` 里**有 break** ⇒ 可能落到循环之后 ⇒ 仍然该报 ✓
+    //   （而且这正是**真**漏 return：`f(1)` 会 break 出去、走到底返回 null ✗）
+    var pwt = dirs.join(work, "while_true_break.leno")
+    files.write(pwt,
+        "func f(int n): int {\n"
+        + "    while true {\n"
+        + "        if n > 0 { break }\n"
+        + "        return 1\n"
+        + "    }\n"
+        + "}\n"
+        + "\n"
+        + "main() { print(_str(f(0)) + \"\\n\") }\n")
+    ce.expect_warning(pwt, "while true 里有 break ⇒ 仍报（真漏 return）", "[漏写 return]", 1)
+
+    // A7（对照 ✓）：**显式 `: void`** 不算"声明了返回值" ⇒ 不报 ✓
+    //   ⚠ 原先漏了这条 ✗：`void` 在类型解析里是 **TYPE_NULL**（不是 TYPE_INFER ✗）
+    //     ⇒ 只排除 TYPE_INFER 的写法会把 `func stop(): void {…}` 和 `func():void {…}`
+    //     回调全报出来 ✓（实测就是它和 while true 一起，把两个应用的"命中"顶到 32 条 ✗）
+    //   ⚠ 形状照**真实用法**来 ✓：`func():void` 当**实参**传（LenoTrae 的
+    //     `cfg.showSettings(win, func():void {…})` ✓）—— 别赋给变量 ✗（那会撞上
+    //     "声明类型与初始化值类型不匹配"那个已知 wart ✓ 与本检查无关 ✓）
+    var pvoid = dirs.join(work, "void_funcs.leno")
+    files.write(pvoid,
+        "func stop(): void {\n"
+        + "    print(\"s\")" + "\n"
+        + "}\n"
+        + "\n"
+        + "func call_it(func():void cb) { cb() }\n"
+        + "\n"
+        + "main() { call_it(func():void { stop() }); print(\"ok\\n\") }\n")
+    var ovoid = ce.expect_ok(pvoid, "对照：: void 不算声明了返回值", "ok")
+    ce.expect_no_warning(ovoid, "对照：: void 与 func():void 回调", "[漏写 return]")
+
+    // ==================== B. 不可达代码 ====================
+
+    // B1：循环体里 `continue` 后面跟一句 ⇒ 那句永远不执行 ⇒ 报在第 4 行
+    var p6 = dirs.join(work, "dead_after_continue.leno")
+    files.write(p6,
+        "main() {\n"
+        + "    for 0 : 3 to i {\n"
+        + "        continue\n"
+        + "        print(\"dead\\n\")\n"
+        + "    }\n"
+        + "    print(\"done\\n\")\n"
+        + "}\n")
+    ce.expect_warning(p6, "不可达：continue 后有死代码", "[不可达代码]", 4)
+
+    // B2（防误报 ✓）：正常的多语句块（没有任何终止语句）⇒ 一句都不该报 ✓
+    var p7 = dirs.join(work, "no_dead_code.leno")
+    files.write(p7,
+        "func twice(int n): int {\n"
+        + "    int a = n + 1\n"
+        + "    int b = a + 1\n"
+        + "    return b\n"
+        + "}\n"
+        + "\n"
+        + "main() { print(_str(twice(1)) + \"\\n\") }\n")
+    var o7 = ce.expect_ok(p7, "对照组：正常块", "3")   // twice(1) = 1+1+1 = 3 ✓
+    ce.expect_no_warning(o7, "对照组：正常块", "[不可达代码]")
+
+    // ==================== C. printf 名字骗人（WARN_PRINTF_NO_FORMAT）====================
+    // 速查 §三 ㉖ 的实测：`printf("%d = %s\n", 3, "x")` **不报错** ✗ —— `%d`/`%s` 原样打出来、
+    //   后面几个实参只是按空格拼在末尾 ✓（运行时输出就是 `%d = %s` 换行后接 ` 3 x` ✓）。
+    //   名字叫 printf ✗ 但语义只有"不换行打印" ⇒ 从 C/Python 过来**第一眼必踩** ✓，
+    //   而编译器一声不吭 ⇒ 这类"静默给错"最难查 ✓。现在编译期就提醒 ✓。
+    // 判据三条**缺一不报** ✓：① 点名 `printf` ✓ ② 首参是含 '%' 的**字符串字面量** ✓
+    //   ③ 实参个数 > 1 ✓ ←（②③ 正是"以为它在做 % 替换"的形状 ✓）
+
+    // C1：正是那个坑 ⇒ 必须报，且落在**调用行**（第 3 行）
+    var pc1 = dirs.join(work, "printf_percent.leno")
+    files.write(pc1,
+        "main() {\n"
+        + "    print(\"a\")\n"
+        + "    printf(\"%d = %s\\n\", 3, \"x\")\n"
+        + "}\n")
+    ce.expect_warning(pc1, "printf：首参含 % 且带实参", "[printf不做格式化]", 3)
+
+    // C2（防误报 ✓ **最要紧的一条**）：`format(...)` 是**真格式化**函数 ⇒ **绝不能报它** ✗
+    //   ⚠ 这条是**实测当场抓到的** ✗：第一版判据只写"是原生函数 + 首参含 % 的字面量"
+    //     ⇒ 实测把 `format("…%d…", 3)` 与 `print("%d", 3)` **一起报了** ✗
+    //     —— 等于把**正确答案**骂一遍 ✗（`format` 就在 strings.c 里，与 printf 同族 ✓）。
+    //   本用例一次钉住五种"不该报"的形状 ✓（含"变量里装的格式串"⇒ 不猜 ⇒ 不报 ✓）
+    var pc2 = dirs.join(work, "printf_no_false_alarm.leno")
+    files.write(pc2,
+        "main() {\n"
+        + "    print(format(\"真格式化: %d-%s\", 3, \"x\") + \"\\n\")\n"
+        + "    print(\"%d\", 3)\n"
+        + "    printf(\"hello \")\n"
+        + "    printf(\"a\", \"b\")\n"
+        + "    var f = \"%d\"\n"
+        + "    printf(f, 3)\n"
+        + "    print(\"\\n\")\n"
+        + "}\n")
+    var oc2 = ce.expect_ok(pc2, "对照组：format/print/单参/无 %/变量格式串", "真格式化: 3-x")
+    ce.expect_no_warning(oc2, "对照组：五种形状都不该报", "[printf不做格式化]")
+
+    // C3：`io.printf(...)` 走**另一条通道**（原生模块方法 ✓）⇒ 同样要报 ✓
+    //   两条通道共用 `semantic_check_printf_style` ✓ 但入口是两个（visit_expr / visit_module ✓）
+    //   ⇒ 各钉一条，免得将来只改一条、另一条静默失效 ✗
+    var pc3 = dirs.join(work, "io_printf_percent.leno")
+    files.write(pc3,
+        "import io\n"
+        + "\n"
+        + "main() {\n"
+        + "    io.printf(\"%d\\n\", 7)\n"
+        + "}\n")
+    ce.expect_warning(pc3, "io.printf：模块通道同样要报", "[printf不做格式化]", 4)
+
+    // ============ D. `not` 的优先级陷阱（WARN_NOT_PRECEDENCE，2026-10-10 加）============
+    // 形状：**表达式**里写 `not x is T` ⇒ 它其实是 `(not x) is T` ✗（`not` 是前缀一元 ✓）
+    //   实测（x = 42）：`not x is string` = **false** ✗、`not (x is string)` = **true** ✓
+    //   —— 结论**正好相反** ✓ 且编译一声不吭 ✗（典型"静默给错值" ✓）。
+    //   为什么从 Python 过来必踩：那边 `not` 比 `is` / `in` **低**优先级 ⇒ `not x is T`
+    //   就等于 `not (x is T)` ✓ ⇒ 两个语言的同一句话意思相反 ✗。
+    // ⚠ 顺带记一条**语言口径**（用户确认过 ✓）：`is not` 不存在 ✗；取反写
+    //   `x not is T`（if / for **条件位置** ✓）或 `not (x is T)`（**表达式** ✓）。
+    //   ⚠ `x not is T` 在表达式里**不合法** ✗（实测报一堆语法错 ✓）。
+
+    // D1：正是那个坑 ⇒ 必须报，落在**函数声明行**（第 1 行整行是一行的形式）
+    var pd1 = dirs.join(work, "not_prec_is.leno")
+    files.write(pd1,
+        "func a1(any x): bool { return not x is string }\n"
+        + "main() { print(_str(a1(42)) + \"\\n\") }\n")
+    ce.expect_warning(pd1, "not x is T ⇒ 报警告（结果其实是反的）", "[not的优先级陷阱]", 1)
+
+    // D2（防误报 ✓）：六种**不该报**的形状一次钉住 ✓
+    //   · `not (x is T)` ✓ 加了括号就是对的（左操作数是括号里的 is ✓）
+    //   · `not (x in arr)` / `x not in arr` ✓ 两种正确写法
+    //   · `not f == true` / `not f` ✓ **有意**的写法（本检查刻意只查 is 与 in ✗ 不碰比较 ✓）
+    //   · `if x not is int { }` ✓ 正式的**否定类型守卫**（条件位置 ✓ parser_stmt_control.c ✓）
+    var pd2 = dirs.join(work, "not_prec_ok.leno")
+    files.write(pd2,
+        "func a2(any x): bool { return not (x is string) }\n"
+        + "func b2(Array[int] arr, int x): bool { return not (x in arr) }\n"
+        + "func b3(Array[int] arr, int x): bool { return x not in arr }\n"
+        + "func c1(bool f): bool { return not f == true }\n"
+        + "func c2(bool f): bool { return not f }\n"
+        + "func g(any x): int {\n"
+        + "    if x not is int { return 1 }\n"
+        + "    return 2\n"
+        + "}\n"
+        + "main() { print(_str(a2(42)) + \"|\" + _str(b2([1], 1)) + \"|\" + _str(c2(false)) + \"\\n\") }\n")
+    var od2 = ce.expect_ok(pd2, "对照组：加括号 / not in / 比较 / not is 守卫", "true|false|true")
+    ce.expect_no_warning(od2, "对照组：六种形状都不该报", "[not的优先级陷阱]")
+
+    // ==== E. 语言摩擦清单 M1…M5b（2026-10-11 修 ✓；出处 LenoDocsSrc/site/语言摩擦与隐式契约清单.html）====
+
+    // E1（M3）：方法里写 `this` ⇒ 必须报，且**顺带提示 self** ✓
+    //   （旧行为：只报"未定义的变量: this"、一个字不提 self ✗ —— 与 contains()→has() 同类洞 ✓）
+    var pe1 = dirs.join(work, "m3_this.leno")
+    files.write(pe1,
+        "struct Box {\n"
+        + "    int v = 0\n"
+        + "    func me(): Box { return this }\n"
+        + "}\n"
+        + "main() {\n"
+        + "    var b = new Box()\n"
+        + "    print(_str(b.v) + \"\\n\")\n"
+        + "}\n")
+    var oe1 = ce.expect_error(pe1, "M3：this 应报未定义变量", "未定义的变量: this", 3)
+    assert_true(strings.has(oe1, "self"),
+        "M3：报错应**顺带提示** self（这是本条的全部价值 ✓）；实际输出=" + oe1)
+
+    // E2（M4）：模块别名被同名字段遮蔽 ⇒ 必须报 [模块别名被遮蔽] ✓（不改语义、只把话说清 ✓）
+    var pe2m = dirs.join(work, "m4_mod.leno")
+    files.write(pe2m, "export struct Page {\n    int v = 0\n}\n")
+    var pe2 = dirs.join(work, "m4_shadow.leno")
+    files.write(pe2,
+        "import \"./m4_mod.leno\" as bang\n"
+        + "use bang.Page\n"
+        + "\n"
+        + "struct App {\n"
+        + "    Page? bang = null\n"
+        + "}\n"
+        + "main() {\n"
+        + "    var a = new App()\n"
+        + "    print(\"ok\\n\")\n"
+        + "}\n")
+    // ★ 2026-11-29：升级为**编译错误**（显式别名被同名字段遮蔽 ⇒ 模块成员在该位置不可达，
+    //   原来只报 warning ⇒ 编译能过、运行行为变了，靠人肉排查才发现 ✗）
+    ce.expect_error(pe2, "M4：别名被字段遮蔽（现为错误）", "既是**模块别名**", 5)
+
+    // E3（M5a）：把**内建类型**写进 use 列表 ⇒ 报错要**点名说清**（不是干巴巴"期望类型名"✗）
+    var pe3 = dirs.join(work, "m5a_builtin.leno")
+    files.write(pe3,
+        "import io\n"
+        + "use io.(Thread)\n"
+        + "main() { print(\"x\\n\") }\n")
+    ce.expect_error(pe3, "M5a：use 里放内建类型", "'Thread' 是**内建类型**", 2)
+
+    // E4（M5b）：保留字当变量名 ⇒ 报错要**点出"这是保留字"**（旧文案只给"期望变量名"✗）
+    var pe4 = dirs.join(work, "m5b_keyword.leno")
+    files.write(pe4,
+        "main() {\n"
+        + "    var alias = 1\n"
+        + "    print(_str(alias) + \"\\n\")\n"
+        + "}\n")
+    ce.expect_error(pe4, "M5b：保留字当变量名", "是**保留字**", 2)
+
+    // E5（M6，2026-11-29）：两个模块各导出同名 struct，`use` 两个裸名 ⇒ **编译错误**
+    //   原来只比裸名（struct_name）就当"同一类型的重复导入"静默放行 ⇒ 第一个赢、
+    //   第二个模块的类型彻底不可达（--check 通过，运行时才报且无行号 ✗）
+    var d6a = dirs.join(work, "m6_a.leno")
+    files.write(d6a, "export struct Same { int v = 1 }\n")
+    var d6b = dirs.join(work, "m6_b.leno")
+    files.write(d6b, "export struct Same { float w = 2.0 }\n")
+    var p6u = dirs.join(work, "m6_use_conflict.leno")
+    files.write(p6u,
+        "import \"./m6_a.leno\" as a\n"
+        + "import \"./m6_b.leno\" as b\n"
+        + "use a.Same\n"
+        + "use b.Same\n"
+        + "main() {\n    Same s = new Same()\n    print(_str(s.v) + \"\\n\")\n}\n")
+    ce.expect_error(p6u, "M6：两个模块同名类型都 use", "裸名只代表一个类型", 4)
+
+    // E6（M7，2026-11-29）：内置模块名被变量遮蔽 ⇒ "没有方法"的报错里要**直接说清遮蔽**
+    //   （原来只报「类型 'Array[int]' 没有方法 'read_u32'」，看不出真因是 bytes 被挡住）
+    var p7s = dirs.join(work, "m7_shadow_call.leno")
+    files.write(p7s,
+        "import bytes\n"
+        + "main() {\n"
+        + "    Array[int] bytes = [1, 2, 3]\n"
+        + "    int v = bytes.read_u32(0)\n"
+        + "    print(_str(v) + \"\\n\")\n"
+        + "}\n")
+    ce.expect_error(p7s, "M7：遮蔽后调用模块函数要说清原因", "被遮蔽", 4)
+
+    // E5（M2）：**函数类型字段**的调用按声明签名推返回类型 ✓
+    //   修前：返回值是 any ⇒ `string s = b.f()` 报「期望 string，实际 any」✗
+    //   （反向自证见 E5b：故意接成 int ⇒ 必须报「实际类型: string」而不是 any ✓）
+    var pe5 = dirs.join(work, "m2_funcfield.leno")
+    files.write(pe5,
+        "struct Box {\n"
+        + "    func():string f = null\n"
+        + "    func call_it(): string { return self.f() }\n"
+        + "}\n"
+        + "func my_out(): string { return \"D:/out\" }\n"
+        + "main() {\n"
+        + "    var b = new Box()\n"
+        + "    b.f = my_out\n"
+        + "    string s = b.f()\n"
+        + "    print(b.call_it() + \"|\" + s + \"\\n\")\n"
+        + "}\n")
+    ce.expect_ok(pe5, "M2：函数类型字段调用带回声明类型", "D:/out|D:/out")
+
+    var pe5b = dirs.join(work, "m2_funcfield_neg.leno")
+    files.write(pe5b,
+        "struct Box { func():string f = null }\n"
+        + "func my_out(): string { return \"x\" }\n"
+        + "main() {\n"
+        + "    var b = new Box()\n"
+        + "    b.f = my_out\n"
+        + "    int n = b.f()\n"
+        + "    print(_str(n) + \"\\n\")\n"
+        + "}\n")
+    ce.expect_error(pe5b, "M2 反向：类型真的流过来了（应报 string 而非 any）",
+        "实际类型: string", 6)
+
+    // E6（M1）：模块函数当线程入口 —— ★ 2026-10-12（TH2）**限制已撤**，本判据跟着翻案：
+    //   原先 `threads.start(m.worker)` 被硬拦（判据 `closure->function->module != NULL`），
+    //   这条用例钉的是"报错文案要点名**入口脚本（顶层文件）**"（旧文案说"当前文件"✗）；
+    //   根因其实只是协程首帧漏设 `frame->module`（`src/vm/vm.c` 的 vm_run_coroutine_with_vm）✓
+    //   ⇒ 补上后模块函数**能直接作入口** ✓ ⇒ 从"必须抛错"翻成"必须能跑" ✓
+    //   （完整判据在 `assert\test_threads_module_entry.leno` ✓）
+    var pe6m = dirs.join(work, "m1_mod.leno")
+    files.write(pe6m, "export func worker():string {\n    return \"from module\"\n}\n")
+    var pe6 = dirs.join(work, "m1_entry.leno")
+    files.write(pe6,
+        "import \"./m1_mod.leno\" as m\n"
+        + "import threads\n"
+        + "main() {\n"
+        + "    var t = threads.start(m.worker)\n"
+        + "    print(t.join() + \"\\n\")\n"
+        + "}\n")
+    ce.expect_ok(pe6, "M1/TH2：模块函数能直接当线程入口（限制已撤）", "from module")
+
+    // ============ F. 「枚举 = int」的诊断对称性（2026-10-12 加）============
+    // 口径：枚举成员折叠成 int、`type(E.X)` == "int" ⇒ 枚举型变量与 int 型变量在**诊断**上
+    //   也必须同进同出。实测修前两处**漏报**（都属"静默给错"：不报错、不警告，到运行期
+    //   才因 null 参与运算炸 ✗）：
+    //     · 可空枚举算术：`int? n; n + 1` 有警告 ✓、`E? v; v + 1` 没有 ✗
+    //     · 枚举字段未初始化：`struct S { int n }` 有警告 ✓、`struct S { E mode }` 没有 ✗
+    //   根因都是"清单抄多份"：前者在 4 个调用点各抄了一遍 kind 清单（只改被调函数**不生效** ✗，
+    //   调用点的 guard 先把调用挡掉了 ✓）、后者在 is_scalar 里抄了一遍 ⇒ 现各收成一处 ✓
+
+    // F1：可空枚举参与算术 ⇒ 必须报（与 int? 对称）
+    var pf1 = dirs.join(work, "enum_nullable_arith.leno")
+    files.write(pf1,
+        "enum E { A = 1 }\n"
+        + "func f(E? v): int {\n"
+        + "    var x = v + 1\n"
+        + "    return x\n"
+        + "}\n"
+        + "main() { print(_str(f(E.A)) + \"\\n\") }\n")
+    ce.expect_warning(pf1, "F1：可空枚举参与算术", "[可空类型运算]", 3)
+
+    // F2（防误报 ✓）：**不可空**枚举参与算术 ⇒ 一句都不该报 ✗
+    var pf2 = dirs.join(work, "enum_plain_arith.leno")
+    files.write(pf2,
+        "enum E { A = 2 }\n"
+        + "func f(E v): int {\n"
+        + "    var x = v + 1\n"
+        + "    return x\n"
+        + "}\n"
+        + "main() { print(_str(f(E.A)) + \"\\n\") }\n")
+    var of2 = ce.expect_ok(pf2, "F2 对照：不可空枚举参与算术", "3")
+    ce.expect_no_warning(of2, "F2 对照：不可空枚举参与算术", "[可空类型运算]")
+
+    // F3：枚举字段未初始化 ⇒ 必须报（与 int 字段对称），且初值示例必须是**枚举写法**
+    //   （沿用标量那句 `= 0` 就是错的指引 ✗ ⇒ 必须写成 `E mode = E.某个成员` ✓）
+    var pf3 = dirs.join(work, "enum_field_no_init.leno")
+    files.write(pf3,
+        "enum E { A = 1 }\n"
+        + "struct S {\n"
+        + "    E mode\n"
+        + "}\n"
+        + "main() { print(\"ok\\n\") }\n")
+    // 2026-11-05：落点改到**字段自己那一行**（struct S 在第 2 行、字段在第 3 行）
+    var of3 = ce.expect_warning(pf3, "F3：枚举字段未初始化", "[字段未初始化]", 3)
+    assert_true(strings.has(of3, "E mode = E."),
+        "F3：初值示例应是枚举写法（`E mode = E.…`），不能沿用标量的 `= 0` ✗；实际输出=" + of3)
+
+    // F4（防误报 ✓）：枚举字段**有初值** ⇒ 不该报 ✗
+    var pf4 = dirs.join(work, "enum_field_init.leno")
+    files.write(pf4,
+        "enum E { A = 1 }\n"
+        + "struct S {\n"
+        + "    E mode = E.A\n"
+        + "}\n"
+        + "main() { print(\"ok\\n\") }\n")
+    var of4 = ce.expect_ok(pf4, "F4 对照：枚举字段有初值", "ok")
+    ce.expect_no_warning(of4, "F4 对照：枚举字段有初值", "[字段未初始化]")
+
+    // ============ G. 空循环 + 默认值快照（2026-10-17 加）============
+    // 两条都是"枚举与类别名早就有、**全仓零调用点**"那类洞（同 A / B 的教训 ✓）：
+    //   · [空循环] WARN_FOR_EMPTY_RANGE：`for 5:1` 一次都不执行，编译期一声不吭 ✗
+    //     （本语言 for 是**升序闭区间**，倒序必须显式 `for 5:0:-1`）
+    //   · [默认值快照] WARN_DEFAULT_VAR_SNAPSHOT：导出函数的默认值引用**可变模块变量**时，
+    //     跨模块按定义时取值、同模块按调用时取值 ⇒ 两边可能不同（静默分叉 ✗）
+
+    // G1：不写步长且 A>B ⇒ 报（落在 for 那一行）
+    var pg1 = dirs.join(work, "for_empty.leno")
+    files.write(pg1,
+        "main() {\n"
+        + "    for 5:1 to i { print(_str(i)) }\n"
+        + "    print(\"done\\n\")\n"
+        + "}\n")
+    ce.expect_warning(pg1, "G1：for 5:1 是空区间", "[空循环]", 2)
+
+    // G2：步长为负却把两端写反（for 0:5:-1）⇒ 同样报
+    var pg2 = dirs.join(work, "for_empty_neg.leno")
+    files.write(pg2,
+        "main() {\n"
+        + "    for 0:5:-1 to i { print(_str(i)) }\n"
+        + "    print(\"done\\n\")\n"
+        + "}\n")
+    ce.expect_warning(pg2, "G2：for 0:5:-1 也是空区间", "[空循环]", 2)
+
+    // G3（防误报 ✓）：正常升序与正常倒序都不该报 ✗
+    var pg3 = dirs.join(work, "for_ok.leno")
+    files.write(pg3,
+        "main() {\n"
+        + "    var n = 0\n"
+        + "    for 0:5 to i { n = n + 1 }\n"
+        + "    for 5:0:-1 to i { n = n + 1 }\n"
+        + "    print(_str(n) + \"\\n\")\n"
+        + "}\n")
+    var og3 = ce.expect_ok(pg3, "G3 对照：正常升序/倒序", "12")
+    ce.expect_no_warning(og3, "G3 对照：正常升序/倒序", "[空循环]")
+
+    // G4：导出函数 + 默认值引用**可变**模块变量 ⇒ 报
+    var pg4 = dirs.join(work, "default_var_snapshot.leno")
+    files.write(pg4,
+        "var MUTABLE = 5\n"
+        + "export func f(int a = MUTABLE): int { return a }\n"
+        + "main() { print(_str(f()) + \"\\n\") }\n")
+    ce.expect_warning(pg4, "G4：导出函数默认值引用可变模块变量", "[默认值快照]", 2)
+
+    // G5（防误报 ✓）：const 默认值 / 非导出函数引用 var ⇒ 都不该报 ✗
+    var pg5 = dirs.join(work, "default_var_ok.leno")
+    files.write(pg5,
+        "var MUTABLE = 5\n"
+        + "const FIXED = 6\n"
+        + "func local_one(int a = MUTABLE): int { return a }\n"
+        + "export func g(int a = FIXED): int { return a }\n"
+        + "main() { print(_str(local_one()) + \"|\" + _str(g()) + \"\\n\") }\n")
+    var og5 = ce.expect_ok(pg5, "G5 对照：const 与非导出函数", "5|6")
+    ce.expect_no_warning(og5, "G5 对照：const 与非导出函数", "[默认值快照]")
+
+    // 清理临时文件（含对照用例成功编译产生的 .lenocache ✓）
+    dirs.delete(work)
+
+    print("test_diag_warnings passed")
+}

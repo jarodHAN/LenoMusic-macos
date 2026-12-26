@@ -1,0 +1,32 @@
+// 跨模块 extend 用例的**扩展模块**：方法体写在这里，运行期挂到 ExtPlayer 上
+import "extend_mod_base.leno" as pb
+
+extend pb.ExtPlayer {
+    func damage(int n): int {
+        hp = hp - n
+        return hp
+    }
+
+    func hello(): string { return name + "!" }
+
+    // 默认参数（2026-11-04）：跨模块调用点省略时，值必须靠符号表的 param_default_texts
+    // 补齐 —— 此前派生段只抄了"参数类型/返回类型"，默认值没进符号表 ⇒ 运行期形参是 null
+    //（实测 `p.dmg()` 在方法体里报「减法: null 不能参与运算」，而 --check 是过的）
+    func dmg(int n = 5): int { return hp - n }
+
+    // 两个默认值：验证 default_count 与逐参文本都完整（省略部分/全部默认参数）
+    func span(int lo = 0, int hi = 100): int { return hi - lo }
+}
+
+// 跨模块扩展**泛型 struct**：不写 `[T]`，签名/方法体里的 T 由 ExtBox 的参数解析
+//（此前只给 self 填了类型名 ⇒ `T` 被报成"未定义的类型"，提示还叫你去 use 导入 T）
+extend pb.ExtBox {
+    func peek(): T { return v }
+
+    // 泛型**形参**（2026-11-04）：符号表里的 `T` 只是 TYPE_STRUCT("T")，调用方拿到占位符后
+    // 需要对照目标类型的 type_params 认出它是泛型参数 —— 否则合法调用被误判成
+    // 「期望 struct, 实际 int」（实测 `wrap(7)` 编不过 ✗）
+    func echo(T x): T { return x }
+
+    func first(Array[T] xs): T { return xs[0] }
+}

@@ -1,0 +1,322 @@
+// test_cross_module_struct_export.leno —— 非导出 struct 不得跨模块 `new`（2026-11-28 修）
+//
+// 现场：跨模块函数/变量有可见性校验，但 `new m.Secret()` 只查符号表（含**未导出** struct）
+//   ⇒ 能编译并运行（实测 got=5），绕过了模块封装。
+//   修复：符号表给 struct 加 `is_exported`（.lenosymc v47 持久化），实例化时校验它，
+//   与函数/变量同口径，且不会误伤 `use` 再导出（export 名单只收顶层 export）。
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_struct_export_gate")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    var mdef = dirs.join(work, "mdef.leno")
+    files.write(mdef, @"export struct Public {
+    int id = 0
+}
+struct Secret {
+    int k = 0
+}
+enum SecretEnum {
+    A = 0
+    B = 1
+}
+export enum Color {
+    RED = 0
+    BLUE = 1
+}
+alias SecretAlias = Secret
+alias SecretPubAlias = Public
+export alias PublicAlias = Public
+export alias LeakAlias = Secret
+export face PubFace {
+    func id(): int
+}
+face SecretFace {
+    func name(): string
+}
+enum SecretMsg {
+    go(int n)
+    stop()
+}
+export enum PubMsg {
+    yes(int n)
+    no()
+}
+export func makeMsg(): PubMsg {
+    return PubMsg.yes(3)
+}
+")
+
+    // ① 非导出 struct 跨模块实例化 ⇒ 必须报错
+    var d1 = dirs.join(work, "use_secret.leno")
+    files.write(d1, @"import ""mdef.leno"" as m
+main() {
+    var s = new m.Secret(k = 5)
+    print(_str(s.k))
+}
+")
+    ce.expect_error(d1, "① 非导出 struct 跨模块 new 应报错",
+        "存在，但没有 **export**", 3)
+
+    // ② 导出 struct 正常可用（不能误伤）
+    var d2 = dirs.join(work, "use_public.leno")
+    files.write(d2, @"import ""mdef.leno"" as m
+main() {
+    var p = new m.Public(id = 1)
+    print(_str(p.id))
+}
+")
+    ce.expect_ok(d2, "② 导出 struct 跨模块 new 应通过", "")
+
+    // ③ `use m.Secret` 再 `new Secret()`：非导出 struct 也不能经 use 导入后实例化
+    //    （非限定名不走 new 的 module-qualified 那道门 ⇒ 曾经绕过，2026-11-28 补）
+    var d3 = dirs.join(work, "use_import.leno")
+    files.write(d3, @"import ""mdef.leno"" as m
+use m.Secret
+main() {
+    var s = new Secret(k = 5)
+    print(_str(s.k))
+}
+")
+    ce.expect_error(d3, "③ 非导出 struct 经 use 导入也应报错",
+        "没有 export", 2)
+
+    // ④ 非导出 struct 当类型名引用（m.Secret 做参数类型）也应报错
+    var d4 = dirs.join(work, "type_ref.leno")
+    files.write(d4, @"import ""mdef.leno"" as m
+func take(m.Secret s) {
+    print(_str(s.k))
+}
+main() {
+    print(""x"")
+}
+")
+    ce.expect_error(d4, "④ 非导出 struct 做参数类型也应报错",
+        "没有 export", 2)
+
+    // ⑤ 非导出 alias 经 use 导入 ⇒ 报错（与 struct 同口径，alias 此前漏，2026-11-28 补）
+    var d5 = dirs.join(work, "use_secret_alias.leno")
+    files.write(d5, @"import ""mdef.leno"" as m
+use m.SecretAlias
+main() {
+    var s = new SecretAlias(k = 5)
+    print(_str(s.k))
+}
+")
+    ce.expect_error(d5, "⑤ 非导出 alias 经 use 导入应报错",
+        "没有 export", 2)
+
+    // ⑥ 导出 alias 正常可用（不能误伤）
+    var d6 = dirs.join(work, "use_public_alias.leno")
+    files.write(d6, @"import ""mdef.leno"" as m
+use m.PublicAlias
+main() {
+    var p = new PublicAlias(id = 1)
+    print(_str(p.id))
+}
+")
+    ce.expect_ok(d6, "⑥ 导出 alias 跨模块可用", "")
+
+    // ⑦ 私有 alias 经**限定名** new（`new m.SecretPubAlias()`，且底层 struct 已 use 进作用域）
+    //    也必须报错 —— alias 分支此前只展开不查 is_exported（2026-11-28 补）
+    var d7 = dirs.join(work, "new_qualified_alias.leno")
+    files.write(d7, @"import ""mdef.leno"" as m
+use m.Public
+main() {
+    var p = new m.SecretPubAlias(id = 1)
+    print(_str(p.id))
+}
+")
+    ce.expect_error(d7, "⑦ 私有 alias 限定名 new 应报错",
+        "没有 **export**", 4)
+
+    // ⑧ 非导出 enum 的成员不能跨模块访问（`m.SecretEnum.A`；enum 此前完全没校验，2026-11-28 补）
+    var d8 = dirs.join(work, "enum_member.leno")
+    files.write(d8, @"import ""mdef.leno"" as m
+main() {
+    var s = m.SecretEnum.A
+    print(_str(s))
+}
+")
+    ce.expect_error(d8, "⑧ 非导出 enum 成员跨模块访问应报错",
+        "没有 export", 3)
+
+    // ⑨ 非导出 enum 不能当类型名（`m.SecretEnum` 做参数类型）
+    var d9 = dirs.join(work, "enum_type.leno")
+    files.write(d9, @"import ""mdef.leno"" as m
+func take(m.SecretEnum e) {
+    print(_str(e))
+}
+main() {
+    print(""x"")
+}
+")
+    ce.expect_error(d9, "⑨ 非导出 enum 做参数类型应报错",
+        "没有 export", 2)
+
+    // ⑩ 非导出 enum 不能经 `use` 导入
+    var d10 = dirs.join(work, "enum_use.leno")
+    files.write(d10, @"import ""mdef.leno"" as m
+use m.SecretEnum
+main() {
+    var s = SecretEnum.A
+    print(_str(s))
+}
+")
+    ce.expect_error(d10, "⑩ 非导出 enum 经 use 导入应报错",
+        "没有 export", 2)
+
+    // ⑪ 导出 enum 正常可用（不能误伤）
+    var d11 = dirs.join(work, "enum_public.leno")
+    files.write(d11, @"import ""mdef.leno"" as m
+main() {
+    var c = m.Color.BLUE
+    print(_str(c))
+}
+")
+    ce.expect_ok(d11, "⑪ 导出 enum 跨模块可用", "1")
+
+    // ⑫ import as 形态的 switch 穷尽性：`m.Color` 漏 BLUE 且无 default ⇒ 应警告
+    //    （此前 EnumName 不在本地作用域、case 值 `m.Color.RED` 又是 module_access 形态，
+    //     整条检查被跳过，零警告，2026-11-28 补）
+    var d12 = dirs.join(work, "enum_exhaustive.leno")
+    files.write(d12, @"import ""mdef.leno"" as m
+func go(m.Color c): int {
+    switch c {
+        case m.Color.RED { return 1 }
+    }
+    return 0
+}
+main() {
+    print(_str(go(m.Color.RED)))
+}
+")
+    ce.expect_warning_check(d12, "⑫ import-as 形态漏成员应警告",
+        "switch 的主题是 enum", 3)
+
+    // ⑬ 导出 alias 经**限定名** new 直接可用（别名体是**本模块裸名** `PublicAlias = Public`）
+    //   此前展开得到裸 `Public`，回调用方作用域解析不到 ⇒ 报「未定义的 struct 类型 'Public'」误导，
+    //   2026-11-28 修：按别名所在模块补 `m.` 前缀
+    var d13 = dirs.join(work, "alias_qualified_ok.leno")
+    files.write(d13, @"import ""mdef.leno"" as m
+main() {
+    var p = new m.PublicAlias(id = 2)
+    print(_str(p.id))
+}
+")
+    ce.expect_ok(d13, "⑬ 导出 alias 限定名 new 应可用", "2")
+
+    // ⑭ 导出 alias 但指向**私有 struct** ⇒ 仍拦得住（报目标是 struct 没 export，而非误导的"未定义"）
+    var d14 = dirs.join(work, "alias_leak.leno")
+    files.write(d14, @"import ""mdef.leno"" as m
+main() {
+    var s = new m.LeakAlias(k = 1)
+    print(_str(s.k))
+}
+")
+    ce.expect_error(d14, "⑭ 导出 alias 指向私有 struct 应报错",
+        "没有 **export**", 3)
+
+    // ⑮ 非导出 face 不能跨模块当类型名引用（face 此前完全没校验，2026-11-28 补）
+    var d15 = dirs.join(work, "face_secret.leno")
+    files.write(d15, @"import ""mdef.leno"" as m
+func take(m.SecretFace x): int { return 0 }
+main() {
+    print(""x"")
+}
+")
+    ce.expect_error(d15, "⑮ 非导出 face 做参数类型应报错",
+        "没有 export", 2)
+
+    // ⑯ 导出 face 正常可用（不能误伤）
+    var d16 = dirs.join(work, "face_public.leno")
+    files.write(d16, @"import ""mdef.leno"" as m
+func take(m.PubFace x): int { return 0 }
+main() {
+    print(""x"")
+}
+")
+    ce.expect_ok(d16, "⑯ 导出 face 跨模块可用", "x")
+
+    // ⑰ 非导出**带载荷 enum** 不能经 `use` 导入（载荷通道此前排在门禁前、自身不查 is_exported
+    //    ⇒ `use m.SecretMsg` 直接绕过封装，实测编译 0 错，2026-11-28 补）
+    var d17 = dirs.join(work, "use_secret_payload.leno")
+    files.write(d17, @"import ""mdef.leno"" as m
+use m.SecretMsg
+main() {
+    var x = SecretMsg.go(1)
+    print(_str(x.tag))
+}
+")
+    ce.expect_error(d17, "⑰ 非导出载荷 enum 经 use 导入应报错",
+        "没有 export", 2)
+
+    // ⑱ 导出**带载荷 enum** 经 use 正常可用（不能误伤）
+    var d18 = dirs.join(work, "use_pub_payload.leno")
+    files.write(d18, @"import ""mdef.leno"" as m
+use m.PubMsg
+main() {
+    var x = PubMsg.yes(2)
+    print(_str(x.tag))
+}
+")
+    ce.expect_ok(d18, "⑱ 导出载荷 enum 经 use 可用", "")
+
+    // ⑲ **模块限定名**形态：`m.PubMsg.yes(…)` 构造 + `case m.PubMsg.yes(n)` 匹配
+    //    （此前只认 2 级 `Enum.member(…)`，3 级 `m.Enum.member(…)` 漏网 ⇒
+    //     「不能在 any 类型上调用方法」+ 绑定变量未定义，2026-11-28 补）
+    var d19 = dirs.join(work, "qualified_payload.leno")
+    files.write(d19, @"import ""mdef.leno"" as m
+func pick(m.PubMsg c): int {
+    switch c {
+        case m.PubMsg.yes(n) { return n }
+        case m.PubMsg.no() { return -1 }
+    }
+    return 0
+}
+main() { print(_str(pick(m.PubMsg.yes(7)))) }
+")
+    ce.expect_ok(d19, "⑲ 导出载荷 enum 可用限定名构造+匹配", "7")
+
+    // ⑳ 非导出带载荷 enum 的限定名访问同样要拦（与 use 同口径）
+    var d20 = dirs.join(work, "qualified_secret_payload.leno")
+    files.write(d20, @"import ""mdef.leno"" as m
+main() {
+    var x = m.SecretMsg.go(1)
+    print(_str(x.tag))
+}
+")
+    ce.expect_error(d20, "⑳ 非导出载荷 enum 限定名访问应报错",
+        "没有 export", 3)
+
+    // ㉑ 跨模块函数**返回**载荷 enum：消费端类型是 TYPE_ENUM（导出签名按名字索引），
+    //    但 `use` 之后同名符号有载荷视图 ⇒ switch 匹配应成立（2026-11-28 修）
+    var d21 = dirs.join(work, "ret_payload_switch.leno")
+    files.write(d21, @"import ""mdef.leno"" as m
+use m.PubMsg
+main() {
+    var c = m.makeMsg()
+    switch c {
+        case PubMsg.yes(n) { print(_str(n)) }
+        case PubMsg.no() { print(""no"") }
+    }
+}
+")
+    ce.expect_ok(d21, "㉑ 跨模块函数返回载荷 enum 后可匹配", "3")
+
+    // ㉒ 裸限定名漏括号 `m.PubMsg.yes`（不构造）不能当值用 —— 此前编译通过、运行期才崩
+    var d22 = dirs.join(work, "bare_qualified_payload.leno")
+    files.write(d22, @"import ""mdef.leno"" as m
+main() {
+    var c = m.PubMsg.yes
+}
+")
+    ce.expect_error(d22, "㉒ 裸限定名载荷成员不能当值用", "不能单独当值用", 3)
+
+    dirs.delete(work)
+    print("test_cross_module_struct_export passed")
+}

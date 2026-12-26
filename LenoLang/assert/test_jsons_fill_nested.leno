@@ -1,0 +1,250 @@
+// test_jsons_fill_nested.leno — jsons.fill 的「容器套容器」递归转换（2026-11-15）
+//
+// 背景：字段元数据原来只记"外层容器的直接元素 / 值类型"⇒ 内层没有记录，
+//   `Dict[string,Array[int]]` 里的 `"1"` 不会被转成 1、`Dict[string,Dict[string,int]]`
+//   连"值是不是字典"都不校验（实测 `{"x":5}` 的 5 会留在声明为 Dict 的位置）✗
+//   —— 静态类型说谎。现在每个 ARRAY/DICT 字段带一棵**完整声明类型树**
+//   （OP_STRUCT_DEF 里的自定界类型规格），fill 按树逐层转换。
+//
+// 判据：
+//   ① 四种嵌套形态的内层值都被转成声明类型（int）
+//   ② 内层 struct（Dict 的值 / Array 的元素）自动 new + 递归填
+//   ③ 容器键（`Dict[int, ...]`）照旧能转；值转不了 ⇒ null；键转不了 ⇒ 丢项
+//   ④ `Array[any]` 原样（any 不该被转）
+//   ⑤ 经 .lenb 序列化往返之后行为不变（模块缓存 / 成品同样带这棵树）
+import jsons
+import files
+import strings
+
+struct Item {
+    string name = ""
+    int qty = 0
+}
+
+struct Box {
+    Dict[string, Array[int]] m = {}
+    Dict[string, Dict[string, int]] n = {}
+    Array[Dict[string, int]] a = []
+    Array[Array[int]] aa = []
+    Dict[string, Item] items = {}
+    Array[Item] list = []
+    Dict[int, Array[string]] byId = {}
+    Array[any] anyarr = []
+}
+
+// ⑥ 之后的边界用例
+struct Node {
+    string name = ""
+    Array[Node] kids = []
+}
+
+struct Deep {
+    Array[Array[Array[int]]] d = []
+}
+
+struct Tag {
+    string name = ""
+    Dict[string, Array[int]] nums = {}
+}
+
+struct Root {
+    Array[Tag] tags = []
+    Dict[string, Array[Tag]] byName = {}
+    Dict[string, Array[int]] m = {}
+}
+
+struct Opt {
+    Array[int]? a = null
+}
+
+struct Def {
+    Dict[string, Array[int]] m = {"keep": [9]}
+}
+
+struct Gen[T] {
+    Array[T] items = []
+}
+
+// ⑬ 泛型实参本身是容器 / struct / any 的载体
+struct GenArg[T] {
+    T v = null
+}
+
+struct Inner[T] {
+    T w = null
+}
+
+const DOC = "{\"m\":{\"a\":[\"1\",2]},\"n\":{\"x\":{\"k\":\"7\"},\"bad\":5},"
+          + "\"a\":[{\"k\":\"3\"}],\"aa\":[[\"1\",\"2\"],[3]],"
+          + "\"items\":{\"first\":{\"name\":\"pen\",\"qty\":\"5\"},\"bad\":9},"
+          + "\"list\":[{\"name\":\"book\",\"qty\":2}],"
+          + "\"byId\":{\"10\":[\"a\",1]},"
+          + "\"anyarr\":[1,\"x\",{\"k\":2}]}"
+
+main() {
+    var b = new Box()
+    jsons.fill(b, DOC)
+
+    // ① 四种嵌套形态的内层
+    assert_eq(type(b.m["a"][0]), "int", "①Dict[K,Array[int]] 的元素要转（\"1\" ⇒ int）")
+    assert_eq(b.m["a"][0], 1, "①值正确")
+    assert_eq(b.m["a"][1], 2, "①本来就是 int 的不动")
+    assert_eq(type(b.n["x"]["k"]), "int", "①Dict[K,Dict[K2,int]] 的内层值要转")
+    assert_eq(b.n["x"]["k"], 7, "①值正确")
+    assert_eq(type(b.a[0]["k"]), "int", "①Array[Dict[K,int]] 的字典值要转")
+    assert_eq(b.a[0]["k"], 3, "①值正确")
+    assert_eq(type(b.aa[0][0]), "int", "①Array[Array[int]] 的内层元素要转")
+    assert_eq(b.aa[0][0], 1, "①值正确")
+    assert_eq(b.aa[1][0], 3, "①本来就是 int 的不动")
+
+    // ② 内层 struct：自动 new + 递归填（Dict 的值 / Array 的元素）
+    assert_true(b.items["first"] is Item, "②Dict[K,Item] 的值要造成 Item")
+    assert_eq(b.items["first"].name, "pen", "②struct 字段递归填")
+    assert_eq(b.items["first"].qty, 5, "②struct 的 int 字段也按声明类型转（\"5\" ⇒ 5）")
+    assert_true(b.list[0] is Item, "②Array[Item] 的元素是 Item 实例")
+    assert_eq(b.list[0].name, "book", "②Array[Item] 元素递归填")
+    assert_eq(b.list[0].qty, 2, "②qty 正确")
+
+    // ③ 键 / 值转不了的口径
+    assert_true(b.byId.has(10), "③Dict[int,...] 的键 \"10\" ⇒ int 10")
+    assert_eq(b.byId[10][0], "a", "③值是 Array[string] ⇒ \"a\" 仍是 string")
+    assert_eq(b.byId[10][1], null, "③数字 1 不能变成 string ⇒ null（不做隐式 _str）")
+    assert_eq(b.n["bad"], null, "③值 5 不能进 Dict 值 ⇒ null（不再原样留下错类型）")
+    assert_eq(b.items["bad"], 9, "③值不是对象 ⇒ 原样保留（宁可留数据也不静默丢）")
+
+    // ④ any 原样
+    assert_eq(type(b.anyarr[0]), "int", "④任意元素原样")
+    assert_eq(type(b.anyarr[1]), "string", "④任意元素原样")
+    assert_eq(type(b.anyarr[2]), "Dict[string, int]", "④任意元素原样（不转）")
+
+    // ⑤ 序列化往返（.lenb）：同一段代码编成字节码文件再跑，结果必须一致
+    var exe = _executable()
+    var src = "test_jsons_fill_nested_tmp.leno"
+    var code = "import jsons\n" +
+        "struct T { Dict[string, Array[int]] m = {}\n" +
+        "           Array[Dict[string, int]] a = [] }\n" +
+        "main() {\n" +
+        "    var t = new T()\n" +
+        "    jsons.fill(t, \"{\\\"m\\\":{\\\"x\\\":[\\\"1\\\",2]},\\\"a\\\":[{\\\"k\\\":\\\"3\\\"}]}\")\n" +
+        "    print(\"nested=\" + type(t.m[\"x\"][0]) + \"/\" + _str(t.m[\"x\"][0])" +
+        "          + \"/\" + type(t.a[0][\"k\"]) + \"/\" + _str(t.a[0][\"k\"]) + \"\\n\")\n" +
+        "}\n"
+    files.write(src, code)
+    var cr = _exec(exe + " -c " + src)
+    assert_ne(cr, null, "⑤编译 .lenb 失败")
+    assert_eq(cr.code, 0, "⑤编译 .lenb 失败：" + _str(cr.output))
+    var lenb = "test_jsons_fill_nested_tmp.lenb"
+    var rr = _exec(exe + " " + lenb)
+    assert_ne(rr, null, "⑤运行 .lenb 失败")
+    assert_eq(rr.code, 0, "⑤运行 .lenb 失败：" + _str(rr.output))
+    assert_true(strings.has(_str(rr.output), "nested=int/1/int/3"),
+                "⑤序列化往返后行为必须一致；实际输出=" + _str(rr.output))
+    files.delete(src)
+    files.delete(lenb)
+
+    // ⑥ 自引用 struct（`Array[Node]` 递归）：逐层造成 Node 再填
+    var nd = new Node()
+    jsons.fill(nd, "{\"name\":\"root\",\"kids\":[{\"name\":\"k1\",\"kids\":[{\"name\":\"k2\"}]}]}")
+    assert_true(nd.kids[0] is Node, "⑥kids[0] 要造成 Node")
+    assert_eq(nd.kids[0].name, "k1", "⑥第一层")
+    assert_eq(nd.kids[0].kids[0].name, "k2", "⑥第二层（递归）")
+
+    // ⑦ 三层嵌套
+    var dp = new Deep()
+    jsons.fill(dp, "{\"d\":[[[\"1\",2]],[[\"3\"]]]}")
+    assert_eq(type(dp.d[0][0][0]), "int", "⑦三层内层元素要转")
+    assert_eq(dp.d[0][0][0], 1, "⑦值正确")
+    assert_eq(dp.d[1][0][0], 3, "⑦第二分支")
+
+    // ⑧ 容器里的 struct 自己还带容器（递归走 json_fill_struct ⇒ 用内层字段的树）
+    var rt = new Root()
+    jsons.fill(rt, "{\"tags\":[{\"name\":\"t1\",\"nums\":{\"a\":[\"1\"]}}],"
+                 + "\"byName\":{\"x\":[{\"name\":\"t2\",\"nums\":{\"b\":[\"2\"]}}]},"
+                 + "\"m\":{\"a\":[\"1\",null,3]}}")
+    assert_eq(type(rt.tags[0].nums["a"][0]), "int", "⑧Array[Tag] 里 Tag 自己的 Dict 字段也要递归转")
+    assert_eq(rt.byName["x"][0].nums["b"][0], 2, "⑧Dict[K,Array[Tag]] 同样")
+    assert_eq(rt.m["a"][1], null, "⑧数组里的 null 保持 null（不塞 0）")
+    assert_eq(rt.m["a"][2], 3, "⑧null 之后的元素照常转")
+
+    // ⑨ 可空容器：JSON null ⇒ 保留默认（null）；有值 ⇒ 照常转换
+    var op = new Opt()
+    jsons.fill(op, "{\"a\":null}")
+    assert_eq(op.a, null, "⑨null ⇒ 保留默认值")
+    var op2 = new Opt()
+    jsons.fill(op2, "{\"a\":[\"1\"]}")
+    assert_eq(_str(op2.a), "[1]", "⑨有值 ⇒ 逐元素转换")
+
+    // ⑩ 默认值：源里没有的字段保留（含非空容器默认值）
+    var df = new Def()
+    jsons.fill(df, "{}")
+    assert_eq(df.m["keep"][0], 9, "⑩缺字段 ⇒ 保留默认容器")
+
+    // ⑪ 顶层类型对不上 ⇒ 保留默认值（不塞错类型）
+    var df2 = new Def()
+    jsons.fill(df2, "{\"m\":5}")
+    assert_eq(_str(df2.m), "{keep: [9]}", "⑪类型对不上 ⇒ 保留默认")
+
+    // ⑫ 泛型 struct 的 `Array[T]`：**按实例的类型实参转换**（2026-12-04 压测修复）
+    //   运行期字段表只记 TYPE_GENERIC_PARAM，但实例上有 generic_type_args
+    //   （单类型参数必然对得上）⇒ fill 现在按 `Gen[int]` 的 int 逐元素转换。
+    //   修前这里被当"运行时没有具体 T ⇒ 原样"，`["1", 2]` 会在静态声明为 Array[int]
+    //   的字段里留下 string（静默错值）。
+    var g = new Gen[int]()
+    jsons.fill(g, "{\"items\":[\"1\",2]}")
+    assert_eq(type(g.items[0]), "int", "⑫泛型字段按实参 int 转换")
+    assert_eq(g.items[0], 1, "⑫字符串数字转 int")
+    assert_eq(g.items[1], 2, "⑫原本是 int 的不动")
+
+    // ⑬ 泛型实参**本身是容器**（2026-12-04 压测修复）
+    //   运行期只把类型实参存成名字（"Array[int]" / "Dict[string, Array[int]]"）。
+    //   此前 generic_arg_kind 只认标量 / 裸 struct 名 ⇒ 容器实参整类原样：
+    //   `Box[Array[int]]` 的 `T v` 字段里会留下 string / float（静态类型说谎）。
+    //   现在把类型名字符串还原成声明类型树再递归转；解析不了的形态（泛型 struct）
+    //   保持原样（不猜、也不丢数据）。
+    var ga = new GenArg[Array[int]]()
+    jsons.fill(ga, "{\"v\":[\"1\",2.9]}")
+    Array[int] av = ga.v
+    assert_eq(type(av[0]), "int", "⑬Array[int] 实参：\"1\" ⇒ int")
+    assert_eq(av[0], 1, "⑬值正确")
+    assert_eq(type(av[1]), "int", "⑬Array[int] 实参：2.9 ⇒ int")
+    assert_eq(av[1], 2, "⑬截断正确")
+
+    var gd = new GenArg[Dict[string, Array[int]]]()
+    jsons.fill(gd, "{\"v\":{\"k\":[\"3\",4.8]}}")
+    Dict[string, Array[int]] gdv = gd.v
+    assert_eq(type(gdv["k"][0]), "int", "⑬Dict[K,Array[int]] 实参：内层元素也转")
+    assert_eq(gdv["k"][0], 3, "⑬值正确")
+    assert_eq(type(gdv["k"][1]), "int", "⑬float ⇒ int")
+
+    var gs = new GenArg[Item]()
+    jsons.fill(gs, "{\"v\":{\"name\":\"pen\",\"qty\":\"5\"}}")
+    Item gi0 = gs.v
+    assert_true(gi0 is Item, "⑬struct 实参：自动 new")
+    assert_eq(gi0.qty, 5, "⑬struct 字段递归按声明类型转")
+
+    var gany = new GenArg[any]()
+    jsons.fill(gany, "{\"v\":\"raw\"}")
+    assert_eq(type(gany.v), "string", "⑬any 实参：原样（不丢成 null）")
+    assert_eq(gany.v, "raw", "⑬any 值保留")
+
+    var ginner = new GenArg[Inner[int]]()
+    jsons.fill(ginner, "{\"v\":{\"w\":\"7\"}}")
+    assert_eq(type(ginner.v), "Dict[string, string]", "⑬泛型 struct 实参：解析不了 ⇒ 原样（不猜）")
+
+    // ⑭ `copy()` 必须保留泛型实参（2026-12-04 压测修复）
+    //   此前 struct_copy_recursive 只拷字段值、丢了 generic_type_args ⇒
+    //   `Box[int].copy()` 之后再 jsons.fill，字段 T 被当"未知"⇒ 原样塞 string
+    //   （静态类型说 int）。Array/Dict 的 copy 走同一递归实现，一并覆盖。
+    var orig = new GenArg[int]()
+    jsons.fill(orig, "{\"v\":\"9\"}")
+    var cp = orig.copy()
+    jsons.fill(cp, "{\"v\":\"10\"}")
+    assert_eq(type(cp.v), "int", "⑭struct.copy 后仍按泛型实参转换")
+    assert_eq(cp.v, 10, "⑭值正确")
+    Array[GenArg[int]] garr = [new GenArg[int]()]
+    var garr2 = garr.copy()
+    jsons.fill(garr2[0], "{\"v\":\"11\"}")
+    assert_eq(type(garr2[0].v), "int", "⑭Array.copy 里的泛型 struct 也保留实参")
+
+    print("test_jsons_fill_nested passed")
+}

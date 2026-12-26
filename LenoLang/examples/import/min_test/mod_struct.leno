@@ -1,0 +1,7 @@
+export struct Point {
+    int x = 0
+    int y = 0
+    func show(): string {
+        return "(" + x + "," + y + ")"
+    }
+}

@@ -1,0 +1,1772 @@
+// test_diag_error_batteries.leno —— 一批"故意写错"的示例收编成的**负例断言**（2026-09-28；实例四十八）
+//
+// 这些例子原本散在 `examples/` 各处（sys / struct / enum / clib / 多返回值 …），共同点是
+//   **天生编译不过**（它们演示的正是编译器要拒绝的写法）⇒ 作为"示例"永远跑不通，但作为
+//   **诊断回归**很有价值。做法：fixture 移到 `assert/error_cases/`（不改名会以 `test_` 开头被
+//   run_tests 当用例跑 ⇒ 一律换成语义化名字），断言收到本文件（一条一行：fixture / 文案 / 落点行）。
+//
+// ⚠ fixture 是**原样搬运**的 ⇒ 文件顶部可能还留着与当年一致、但与现在落点不符的注释；
+//   **以本文件的断言为准**。
+
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+
+main() {
+    // 动态脚本落在这个临时目录（静态 fixture 走 cwd 相对路径，见文件头说明）
+    var work = dirs.join(_tmpdir(), "leno_error_batteries")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    // ---- 内置函数实参个数（sys）----
+    ce.expect_error("assert/error_cases/arity_gc_too_many.leno",
+        "_gc 参数过多要报错", "_gc 参数过多: 最多 1 个, 实际 2", 3)
+    ce.expect_error("assert/error_cases/arity_assert_too_few.leno",
+        "assert 参数过少要报错", "assert 参数过少: 最少 1 个, 实际 0", 3)
+    ce.expect_error("assert/error_cases/arity_assert_eq_too_few.leno",
+        "assert_eq 参数过少要报错", "assert_eq 参数过少: 最少 2 个, 实际 1", 3)
+
+    // ---- struct ----
+    ce.expect_error("assert/error_cases/struct_redefine.leno",
+        "struct 重复定义要报错", "struct 'Config' 重复定义", 24)
+    ce.expect_error("assert/error_cases/struct_direct_method_call.leno",
+        "把方法当普通函数直接调要报错", "未定义的函数: Point_test", 14)
+    ce.expect_error("assert/error_cases/struct_scope_resolution.leno",
+        "作用域写错要报语法错", "期望表达式", 15)
+
+    // ---- 多类型 case 的字段访问（2026-10-16）----
+    //   窄化只取**首类型** ⇒ case 体里 `x.f` 的下标按首类型取；各类型下标不一致时
+    //   运行期会越界崩溃（AnchorBox）或静默读到别的字段（GridLayout）✗
+    //   实测出处：LenoSDL3 的 `_collectChildren` 里 `w._c` ✓
+    ce.expect_error("assert/error_cases/switch_union_field.leno",
+        "多类型 case 里访问字段要报错（给出'一个类型写一条'）", "多类型 case", 26)
+
+    // ---- face ----
+    ce.expect_error("assert/error_cases/face_missing_method.leno",
+        "声明 impl 但缺方法要报错", "但缺少方法 'speak'", 16)
+    ce.expect_error("assert/error_cases/face_not_impl.leno",
+        "未实现 face 的 struct 传给 face 形参要报错（并给 impl 提示）",
+        "第 1 个参数类型不匹配: 期望 face Speaker, 实际 struct Fish", 36)
+
+    // ---- enum ----
+    ce.expect_error("assert/error_cases/enum_redefine.leno",
+        "enum 重复定义要报错", "enum 'Color' 重复定义", 10)
+    ce.expect_error("assert/error_cases/enum_no_member.leno",
+        "访问不存在的枚举成员要报错", "枚举 'Color' 中没有成员 'blue'", 10)
+
+    // ---- clib ----
+    ce.expect_error("assert/error_cases/clib_load_mismatch.leno",
+        "clib 变量类型与 ffi.load 结果不符要报错",
+        "变量 'lib2' 声明类型与初始化值类型不匹配", 18)
+    ce.expect_error("assert/error_cases/clib_str8_param.leno",
+        "clib 形参用 string 而声明是 Ptr 要报错",
+        "函数 'strlen' 参数 1 类型不匹配: 期望 'Ptr', 实际 'string'", 11)
+
+    // ---- 多返回值 ----
+    ce.expect_error("assert/error_cases/multi_ret_count_mismatch.leno",
+        "多返回值个数不匹配要报错", "多返回值数量不匹配：期望 2 个，实际 3 个", 8)
+
+    // ---- 泛型系统的边界错误（`examples/泛型系统/边界与错误`，6 个）----
+    //   其中 `test_face_access_err`（face 变量访问底层字段）的文案**本文件外已有覆盖** ⇒ 不再重复钉，
+    //   只删文件；另 5 个各钉一条。搬运时把两个 fixture 的 `import "../模块/generic_module2.leno"`
+    //   换成**本地极简 fixture** `error_cases/generic_box_mod.leno`（跨目录相对路径搬不过去 ✓）。
+    ce.expect_error("assert/error_cases/generic_needs_type_param.leno",
+        "泛型 struct 实例化不带类型参数要报错（`new Box(...)`）",
+        "泛型 struct 'Box' 需要类型参数（如 Box[类型]）", 9)
+    ce.expect_error("assert/error_cases/generic_needs_type_param2.leno",
+        "泛型 struct 实例化不带类型参数要报错（另一处写法）",
+        "泛型 struct 'Box' 需要类型参数（如 Box[类型]）", 7)
+    ce.expect_error("assert/error_cases/generic_arg_type_mismatch.leno",
+        "泛型函数显式实参与形参类型不符要报错",
+        "strict 第 2 个参数类型不匹配: 期望 int, 实际 string", 9)
+    ce.expect_error("assert/error_cases/generic_method_arg_mismatch.leno",
+        "泛型 struct 方法实参类型不符要报错",
+        "set 第 1 个参数类型不匹配: 期望 int, 实际 string", 10)
+    ce.expect_error("assert/error_cases/use_not_found.leno",
+        "use 模块里不存在的符号要报错（并可能给相似名提示）",
+        "模块 'gm' 中没有类型或函数 'NotExist'", 5)
+
+    // ---- `any` 的三条严格化诊断（2026-09-28；实例五十）----
+    //   收编自 `examples/测试/*`、`examples/crypto/rsa.leno` 等处**被新严格化拦下**的写法
+    //   （实例二十三起：静态 any 不许进 native 形参 / 不能在 any 上访问成员）。
+    //   这三句此前**一条断言都没有** ⇒ 一并钉住（谁放宽/收紧了都能立刻看到）。
+    var an1 = dirs.join(work, "any_index.leno")
+    files.write(an1, @"export func idx(any x): any {
+    return x[0]
+}
+")
+    ce.expect_error(an1, "any 上做索引访问要报错", "不能在 any 类型上进行索引访问", 2)
+
+    var an2 = dirs.join(work, "any_cmp.leno")
+    files.write(an2, @"export func cmp(any a, any b): bool {
+    return a < b
+}
+")
+    ce.expect_error(an2, "any 参与大小比较要报错（并提示指定元素类型）",
+        "any 类型不能参与大小比较", 2)
+
+    // 未标返回类型的函数 ⇒ 返回值是 **any**（**当前契约**：要在算术里用就得标注或用 _int/_str）
+    //   ⚠ 这条**文档里没写**（grep 教程/手册 0 命中）⇒ 钉住是为了"将来若改成按函数体推断，
+    //     这里会先红"，而不是宣称这是最佳设计。来源：examples/测试/数组字典边界/嵌套数组类型问题.leno（已删）
+    var an3 = dirs.join(work, "unannotated_ret.leno")
+    files.write(an3, @"func f() {
+    return 42
+}
+
+main() {
+    var a = 0
+    a = a + f()
+}
+")
+    ce.expect_error(an3, "未标返回类型的函数返回值是 any（进算术要报错）",
+        "无法将值赋值给变量 'a'", 7)
+
+    // ---- 解构 / 容器元素类型（2026-09-28；实例五十一）----
+    //   ① 解构槽位类型不兼容：收编自 examples/测试/cs_design.leno（已删）
+    ce.expect_error("assert/error_cases/destruct_type_mismatch.leno",
+        "解构槽位声明类型与返回值不兼容要报错",
+        "解构槽位 0 ('a') 类型 string 与返回值类型 int 不兼容", 5)
+    //   ② Array[int] 里 add 字符串：收编自 examples/多变量声明/multi_var_array.leno（已删）
+    ce.expect_error("assert/error_cases/array_int_add_string.leno",
+        "Array[int].add(string) 要报错", "参数 1 期望 'int'，但传入 'string'", 7)
+
+    // ---- 浮点字面量超范围（2026-11-22）----
+    //   修前 `1.0e400` 静默变 `inf`（而运行期除零却报错 ⇒ 两套口径）⇒ 现在编译期报错 ✓
+    ce.expect_error("assert/error_cases/float_literal_overflow.leno",
+        "浮点字面量超出 double 范围要报错（不能静默变 inf）",
+        "浮点字面量超出范围", 10)
+
+    // ---- cstruct 窄整数字段写字面量越界（2026-11-22）----
+    //   修前静默截断/饱和（`u8←300`=44、`i32←3000000000`=-2147483648）⇒ 现在编译期报错 ✓
+    ce.expect_error("assert/error_cases/cstruct_field_overflow.leno",
+        "cstruct 字段写字面量越界要报错（不能静默截断）",
+        "cstruct 字段写越界", 13)
+
+    //   ③ `any` 形参赋给具体类型变量要报错（收编自 examples/func/func 默认参数/default_param_type_check.leno，已删）
+    var anyp = dirs.join(work, "any_param_to_int.leno")
+    files.write(anyp, @"main() {
+    func test2(any a, any b = 0) {
+        int n = a
+        print(n)
+    }
+    test2(42)
+}
+")
+    ce.expect_error(anyp, "any 形参赋给 int 变量要报错",
+        "变量 'n' 声明类型与初始化值类型不匹配", 3)
+
+    // ---- 模块限定类型声明（2026-09-28 的"给指引"判据 → ★ 2026-10-12 **US1 翻案**）----
+    //   旧判据：`m.Helper h = ...` **不被支持**，编译器给"先 use 再直接写类型名"的指引 ✓
+    //     （收编自 examples/func/func类型/bug_repro_alias_use.leno（已删）的首条错误）
+    //   US1 起：这种写法**合法了** ✓ —— 语义 = **隐式 use**（`m.Helper` 直接可用，
+    //     `use m.Helper` 从"义务"变回"便利"），见 LenoDocsSrc/site/类型可见性与use逃生阀修复追踪.html ✓
+    //   ⇒ 本条由**负例改成正向判据**；原来的负例 fixture
+    //     `assert/error_cases/mod_prefixed_type.leno` 已随本次改动删除 ✓
+    //   ⚠ 特意保留原 fixture 的**顶层全局变量**形态（不在 main 里）—— 那条路径也要通 ✓
+    var qroot = dirs.join(work, "qualified_type_ok")
+    dirs.delete(qroot)
+    dirs.mkdir_p(qroot)
+    files.write(dirs.join(qroot, "qm.leno"), "export struct Helper {\n    int v = 5\n}\n")
+    var qpath = dirs.join(qroot, "qmain.leno")
+    files.write(qpath,
+        "import \"qm.leno\" as m\n\n"
+        + "m.Helper h = new m.Helper()\n\n"
+        + "main() {\n    print(\"Q=\" + h.v)\n}\n")
+    ce.expect_ok(qpath, "模块限定类型声明（US1 翻案：合法 + 隐式 use；含顶层全局变量形态）", "Q=5")
+
+    // ---- T11 / T27：`int? a = null` 的编译期判定（2026-09-30）----
+    //   ① 无窄化 ⇒ 必须仍然编译报错（这是 T11 的**正当**报错，T27 的修复不得把它一起放宽）
+    var nul1 = dirs.join(work, "null_arith_no_narrow.leno")
+    files.write(nul1, @"main() {
+    int? a = null
+    int b = a + 1
+    print(b)
+}
+")
+    ce.expect_error(nul1, "无窄化的 `int? a = null; a + 1` 必须报错（T11 不得回退）",
+        "的值确定为 null", 3)
+
+    //   ② `if a != null` 空窄化 ⇒ 不得再误报（T27）；运行期 a 仍为 null ⇒ 分支不进，输出 42
+    var nul2 = dirs.join(work, "null_arith_narrow.leno")
+    files.write(nul2, @"main() {
+    int? a = null
+    if a != null {
+        int b = a + 1
+        print(b)
+    }
+    print(42)
+}
+")
+    ce.expect_ok(nul2, "`if a != null` 分支内的算术不得误报（T27）", "42")
+
+    // ---- 跨模块函数实参的**元素类型**（2026-12-02，M15）----
+    //   现象：`Array[Array[string]]` 传给 `Array[SongRow]` 形参，**编译全绿**、运行期才炸
+    //   「字段访问需要结构体对象」（LenoMusic 线上实况；LenoDocsSrc 的摩擦清单 M15）。
+    //   根因：跨模块只拿得到 `param_types`(Kind) + `param_struct_names` ⇒ 形参只剩裸
+    //   `Array`，检查整类跳过。修法：符号表带完整参数类型（`.lenosymc` v51）⇒ 这里断言
+    //   调用边界就报，且文案能点出两侧元素类型 ✓
+    var m15dir = dirs.join(work, "m15_array_elem")
+    dirs.delete(m15dir)
+    dirs.mkdir_p(m15dir)
+    files.write(dirs.join(m15dir, "m15_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export func take(Array[SongRow] jobs): int {\n    return jobs.len()\n}\n")
+    var m15main = dirs.join(m15dir, "m15_main.leno")
+    files.write(m15main,
+        "import \"m15_mod.leno\" as m\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    print(_str(m.take([row])))\n}\n")
+    ce.expect_error(m15main, "数组元素类型不匹配要在跨模块调用边界报错（M15）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 5)
+
+    // ---- 同款的**方法侧**（2026-12-02，M15 第二段，`.lenosymc` v52）----
+    //   `func load(Array[SongRow] jobs)` 是 struct 方法时，跨模块调用点同样只拿得到
+    //   裸 `Array` ⇒ 之前也能编过、进方法访问 `jobs[0].id` 才炸。
+    files.write(dirs.join(m15dir, "m15_method_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Player {\n    int n = 0\n"
+        + "    func load(Array[SongRow] jobs): int {\n        return jobs.len()\n    }\n}\n")
+    var m15m_main = dirs.join(m15dir, "m15_method_main.leno")
+    files.write(m15m_main,
+        "import \"m15_method_mod.leno\" as m\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    m.Player p = new m.Player()\n"
+        + "    print(_str(p.load([row])))\n}\n")
+    ce.expect_error(m15m_main, "数组元素类型不匹配要在跨模块**方法**调用边界报错（M15 第二段）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 6)
+
+    // ---- 同款的 **face 方法**侧（2026-12-02，M15 第三段，`.lenosymc` v53）----
+    files.write(dirs.join(m15dir, "m15_face_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export face Loader {\n    func load(Array[SongRow] jobs): int\n}\n\n"
+        + "export struct Player impl Loader {\n    int n = 0\n"
+        + "    func load(Array[SongRow] jobs): int {\n        return jobs.len()\n    }\n}\n")
+    var m15f_main = dirs.join(m15dir, "m15_face_main.leno")
+    files.write(m15f_main,
+        "import \"m15_face_mod.leno\" as m\nuse m.Loader\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    Loader l = new m.Player()\n"
+        + "    print(_str(l.load([row])))\n}\n")
+    ce.expect_error(m15f_main, "数组元素类型不匹配要在跨模块 **face 方法**调用边界报错（M15 第三段）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 7)
+
+    // ---- 同款的 **extend 方法**侧（2026-12-02，M15 同款）----
+    files.write(dirs.join(m15dir, "m15_ext_base.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Player {\n    int n = 0\n}\n")
+    files.write(dirs.join(m15dir, "m15_ext_ext.leno"),
+        "import \"m15_ext_base.leno\" as b\nuse b.SongRow\n\n"
+        + "extend b.Player {\n    func take(Array[SongRow] jobs): int { return jobs.len() }\n}\n")
+    var m15e_main = dirs.join(m15dir, "m15_ext_main.leno")
+    files.write(m15e_main,
+        "import \"m15_ext_base.leno\" as b\nimport \"m15_ext_ext.leno\" as e\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    b.Player p = new b.Player()\n"
+        + "    print(_str(p.take([row])))\n}\n")
+    ce.expect_error(m15e_main, "数组元素类型不匹配要在跨模块 **extend 方法**调用边界报错（M15 同款）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 7)
+
+    // ---- 泛型目标 struct 的 extend（2026-12-02，M15 收尾）----
+    //   目标带类型参数（`struct Holder[T]`）时，扩展方法形参里的 `T` 在扩展模块里只是
+    //   `TYPE_STRUCT("T")` 占位 —— 修前整类退回旧路径（连 `Array[SongRow]` 都不查）。
+    //   现在先把与目标类型形参同名的 `T` 翻成 TYPE_GENERIC_PARAM（该位跳过检查），
+    //   其余位照常按完整类型判 ✓
+    files.write(dirs.join(m15dir, "m15_gext_base.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Holder[T] {\n    int v = 0\n    func get(): int { return v }\n}\n")
+    files.write(dirs.join(m15dir, "m15_gext_ext.leno"),
+        "import \"m15_gext_base.leno\" as b\nuse b.SongRow\nuse b.Holder\n\n"
+        + "extend b.Holder {\n"
+        + "    func take(Array[SongRow] jobs): int { return jobs.len() }\n"
+        + "    func wrap(T x): int { return 1 }\n}\n")
+    var m15g_main = dirs.join(m15dir, "m15_gext_main.leno")
+    files.write(m15g_main,
+        "import \"m15_gext_base.leno\" as b\nimport \"m15_gext_ext.leno\" as e\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    b.Holder[int] h = new b.Holder[int]()\n"
+        + "    print(_str(h.take([row])))\n}\n")
+    ce.expect_error(m15g_main, "泛型目标 struct 的 extend：不含 T 的位仍要检查元素类型（M15 收尾）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 7)
+    // 反向对照：`wrap(T x)` 的 T 位必须跳过（不得误报「期望 struct T, 实际 int」）
+    var m15g_ok = dirs.join(m15dir, "m15_gext_ok.leno")
+    files.write(m15g_ok,
+        "import \"m15_gext_base.leno\" as b\nimport \"m15_gext_ext.leno\" as e\n\n"
+        + "main() {\n"
+        + "    b.Holder[int] h = new b.Holder[int]()\n"
+        + "    print(\"W=\" + _str(h.wrap(5)))\n}\n")
+    ce.expect_ok(m15g_ok, "泛型目标 struct 的 extend：T 形参不得误报", "W=1")
+
+    // ---- 泛型**实参**不匹配（2026-12-02 压测发现；`type_is_compatible` 的 struct 分支）----
+    //   修前 `type_is_compatible(Box[SongRow], Box[Array[string]])` 只比 struct 名 ⇒ 兼容；
+    //   而 `type_equals` **是**比 generic_args 的 ⇒ 同一个问题"严格判等说不等、兼容判据说兼容"。
+    files.write(dirs.join(m15dir, "m15_gen_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Box[T] {\n    func put(T x): int { return 1 }\n}\n\n"
+        + "export func takeBox(Box[SongRow] b): int { return 1 }\n")
+    var m15gen_bad = dirs.join(m15dir, "m15_gen_bad.leno")
+    files.write(m15gen_bad,
+        "import \"m15_gen_mod.leno\" as m\nuse m.Box\n\n"
+        + "main() {\n"
+        + "    Box[Array[string]] b = new Box[Array[string]]()\n"
+        + "    print(_str(m.takeBox(b)))\n}\n")
+    ce.expect_error(m15gen_bad, "泛型实参不匹配要在跨模块实参处报错（Box[Array[string]] → Box[SongRow]）",
+        "第 1 个参数类型不匹配: 期望 Box[struct SongRow], 实际 Box[Array[string]]", 6)
+    // 同文件的赋值也要报（两条判据口径必须一致）
+    var m15gen_assign = dirs.join(m15dir, "m15_gen_assign.leno")
+    files.write(m15gen_assign,
+        "struct SongRow { int id = 0 }\n"
+        + "struct Box[T] {\n    func put(T x): int { return 1 }\n}\n\n"
+        + "main() {\n"
+        + "    Box[Array[string]] b = new Box[Array[string]]()\n"
+        + "    Box[SongRow] c = b\n"
+        + "    print(_str(c))\n}\n")
+    ce.expect_error(m15gen_assign, "泛型实参不匹配的赋值要报（同文件；与 type_equals 口径一致）",
+        "变量 'c' 声明类型与初始化值类型不匹配", 8)
+    // 正向对照：实参一致时必须通过（防止把整类泛型判死）
+    var m15gen_ok = dirs.join(m15dir, "m15_gen_ok.leno")
+    files.write(m15gen_ok,
+        "import \"m15_gen_mod.leno\" as m\nuse m.SongRow\nuse m.Box\n\n"
+        + "main() {\n"
+        + "    Box[SongRow] b = new Box[SongRow]()\n"
+        + "    print(\"R=\" + _str(m.takeBox(b)))\n}\n")
+    ce.expect_ok(m15gen_ok, "泛型实参一致时不得误报", "R=1")
+
+    // ---- 泛型 **struct 实例方法** 形参里的 T 也要代入（2026-12-02，M15 同款收尾）----
+    //   修前：占位符里的 `Array[T]` 含未代入形参 ⇒ 整位跳过 ⇒ `Box[SongRow].put([row])`
+    //   （row 是 Array[string]）编译通过、运行期才炸。现在接收者 `Box[SongRow]` 的
+    //   泛型实参把 T 代入成 SongRow 再判（接收者自身是 `Box[T]` 时仍跳过，不误报）。
+    files.write(dirs.join(m15dir, "m15_gmeta_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Box[T] {\n"
+        + "    T v = null\n"
+        + "    func first(Array[T] xs): T { return xs[0] }\n"
+        + "    func put(Array[T] xs): int { return xs.len() }\n"
+        + "}\n")
+    var m15gm_bad = dirs.join(m15dir, "m15_gmeta_bad.leno")
+    files.write(m15gm_bad,
+        "import \"m15_gmeta_mod.leno\" as m\nuse m.SongRow\nuse m.Box\n\n"
+        + "main() {\n"
+        + "    Box[SongRow] b = new Box[SongRow]()\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    print(_str(b.put([row])))\n}\n")
+    ce.expect_error(m15gm_bad, "泛型 struct 实例方法：T 代入后仍要检查元素类型（M15 同款）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 8)
+
+    // 正向对照 A：实参一致时必须通过
+    var m15gm_ok = dirs.join(m15dir, "m15_gmeta_ok.leno")
+    files.write(m15gm_ok,
+        "import \"m15_gmeta_mod.leno\" as m\nuse m.SongRow\nuse m.Box\n\n"
+        + "main() {\n"
+        + "    Box[SongRow] b = new Box[SongRow]()\n"
+        + "    Array[SongRow] xs = []\n"
+        + "    print(\"P=\" + _str(b.put(xs)))\n}\n")
+    ce.expect_ok(m15gm_ok, "泛型 struct 实例方法：实参一致时不得误报", "P=0")
+
+    // 正向对照 B：泛型函数体内接收者是 `Box[T]`（T 未实例化）⇒ 该位必须照旧跳过
+    var m15gm_ok2 = dirs.join(m15dir, "m15_gmeta_ok2.leno")
+    files.write(m15gm_ok2,
+        "import \"m15_gmeta_mod.leno\" as m\nuse m.SongRow\nuse m.Box\n\n"
+        + "func wrap[T](Box[T] b, Array[T] xs): int { return b.put(xs) }\n\n"
+        + "main() {\n"
+        + "    Box[SongRow] b = new Box[SongRow]()\n"
+        + "    Array[SongRow] xs = []\n"
+        + "    print(\"W=\" + _str(wrap[SongRow](b, xs)))\n}\n")
+    ce.expect_ok(m15gm_ok2, "泛型函数体内 Box[T] 的 T 位不得误报", "W=0")
+
+    // ---- **裸泛型形参**（`func put(K k, V v)`）：接收者给了实参后也要逐位判 ----
+    //   修前：裸 `K`/`V` 形参在符号表里故意存 NULL（消费方整位跳过）⇒ `Pair[string, SongRow]`
+    //   传 `(1, Array[string])` 两处都编过、运行期才炸。现在用接收者 generic_args 代入后判。
+    files.write(dirs.join(m15dir, "m15_gmeta2_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Pair[K, V] {\n"
+        + "    K k = null\n"
+        + "    V v = null\n"
+        + "    func put(K kk, V vv): int { return 1 }\n"
+        + "}\n")
+    var m15gm2_bad = dirs.join(m15dir, "m15_gmeta2_bad.leno")
+    files.write(m15gm2_bad,
+        "import \"m15_gmeta2_mod.leno\" as m\nuse m.SongRow\nuse m.Pair\n\n"
+        + "main() {\n"
+        + "    Pair[string, SongRow] p = new Pair[string, SongRow]()\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    print(_str(p.put(1, [row])))\n}\n")
+    ce.expect_error(m15gm2_bad, "双类型参数的裸形参：K 位要报（期望 string，实际 int）",
+        "第 1 个参数类型不匹配: 期望 string, 实际 int", 8)
+
+    // 正向对照：实参一致时不得误报
+    var m15gm2_ok = dirs.join(m15dir, "m15_gmeta2_ok.leno")
+    files.write(m15gm2_ok,
+        "import \"m15_gmeta2_mod.leno\" as m\nuse m.SongRow\nuse m.Pair\n\n"
+        + "main() {\n"
+        + "    Pair[string, SongRow] p = new Pair[string, SongRow]()\n"
+        + "    SongRow s = new SongRow()\n"
+        + "    print(\"Q=\" + _str(p.put(\"k\", s)))\n}\n")
+    ce.expect_ok(m15gm2_ok, "双类型参数的裸形参：实参一致时不得误报", "Q=1")
+
+    // ---- 缓存往返：Thread / Channel / Future 的元素类型（2026-12-02，`.lenosymc` v54）----
+    //   修前 `sym_cache_write_type_info` / `sym_cache_read_type_info` 只序列化 Array / Ptr[T]，
+    //   Thread[T] / Channel[T] / Future[T] 的 element_type 丢失 ⇒ **冷编译**（首次扫模块）能拦，
+    //   一旦 `.lenosymc` 落盘，第二次编译（命中缓存）整类放行 —— 表现为"清缓存报错、不清静默"。
+    //   这里先 warmup 编译一次（写盘），再编译坏文件（命中缓存）断言仍要报 ✓
+    files.write(dirs.join(m15dir, "m15_chan_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export func takeChan(Channel[SongRow] c): int { return 1 }\n\n"
+        + "export struct Worker {\n    int n = 0\n"
+        + "    func takeChan(Channel[SongRow] c): int { return 1 }\n}\n")
+    var m15ch_warm = dirs.join(m15dir, "m15_chan_warm.leno")
+    files.write(m15ch_warm,
+        "import \"m15_chan_mod.leno\" as m\nimport threads\nuse m.SongRow\n\n"
+        + "main() {\n"
+        + "    Channel[SongRow] c = threads.channel(1)\n"
+        + "    print(\"W=\" + _str(m.takeChan(c)))\n}\n")
+    ce.expect_ok(m15ch_warm, "缓存往返 warmup：元素类型一致的 Channel 实参应通过", "W=1")
+    var m15ch_bad = dirs.join(m15dir, "m15_chan_bad.leno")
+    files.write(m15ch_bad,
+        "import \"m15_chan_mod.leno\" as m\nimport threads\nuse m.Worker\n\n"
+        + "main() {\n"
+        + "    m.Worker w = new m.Worker()\n"
+        + "    Channel[string] c = threads.channel(1)\n"
+        + "    print(_str(w.takeChan(c)))\n}\n")
+    ce.expect_error(m15ch_bad, "缓存命中后 Channel 元素类型仍要检查（.lenosymc v54 往返）",
+        "第 1 个参数类型不匹配: 期望 Channel[struct SongRow], 实际 Channel[string]", 8)
+
+    // ---- Thread[T] 的元素类型也要校验（2026-12-02 压测发现）----
+    //   根因：type_equals 缺 TYPE_THREAD 分支 ⇒ 掉进 `default: return 1` ⇒
+    //   `Thread[A]` 与 `Thread[B]` 被判"相等"；而 type_is_compatible 开头有
+    //   `if (type_equals(...)) return 1;` 的短路 ⇒ 元素类型不匹配整类静默放行
+    //   （赋值 / 传参 / 返回全中）。Channel / Future 本来就有对应分支，唯独 Thread 漏了。
+    var m15thr = dirs.join(m15dir, "m15_thread_elem.leno")
+    files.write(m15thr,
+        "struct SongRow {\n    int id = 0\n}\n\n"
+        + "func takeT(Thread[SongRow] t): int { return 1 }\n\n"
+        + "main() {\n"
+        + "    Thread[string] t = null\n"
+        + "    print(_str(takeT(t)))\n}\n")
+    ce.expect_error(m15thr, "Thread[T] 元素类型不匹配要报（与 Channel/Future 同口径）",
+        "第 1 个参数类型不匹配: 期望 Thread[struct SongRow], 实际 Thread[string]", 9)
+    // 正向对照：`threads.start(...)` 返回的 Thread 实参仍要能赋给带元素类型的变量/形参
+    //   （不得因为补上 Thread 判等而收紧成误报）
+    var m15thr_ok = dirs.join(m15dir, "m15_thread_ok.leno")
+    files.write(m15thr_ok,
+        "import threads\n\n"
+        + "func worker(): int { return 1 }\n\n"
+        + "main() {\n"
+        + "    Thread[int] t = threads.start(worker)\n"
+        + "    print(\"T=\" + _str(t != null))\n}\n")
+    ce.expect_ok(m15thr_ok, "Thread[int] = threads.start(...) 不得误报", "T=true")
+
+    // ---- Ptr[T] 的元素**名字**也要比（2026-12-02 压测发现）----
+    //   修前 `type_is_compatible` 的 Ptr 分支只比元素 **kind** ⇒ `Ptr[A]` 与 `Ptr[B]`
+    //   （两个不同 struct）被判兼容，运行期按 A 的布局读 B 会**静默错值**。
+    //   这与该分支自己注释里"只有 T == U 才兼容"的设计意图自相矛盾。
+    var m15ptr = dirs.join(m15dir, "m15_ptr_elem.leno")
+    files.write(m15ptr,
+        "struct A { int x = 0 }\n"
+        + "struct B { int y = 0 }\n\n"
+        + "main() {\n"
+        + "    Ptr[A] a = null\n"
+        + "    Ptr[B] b = a\n"
+        + "    print(_str(b))\n}\n")
+    ce.expect_error(m15ptr, "Ptr[T] 不同元素 struct 不得兼容（否则按错布局读写）",
+        "变量 'b' 声明类型与初始化值类型不匹配", 6)
+    // 正向对照：同元素类型仍要能赋值（不得收紧成误报）
+    var m15ptr_ok = dirs.join(m15dir, "m15_ptr_ok.leno")
+    files.write(m15ptr_ok,
+        "struct A { int x = 0 }\n\n"
+        + "main() {\n"
+        + "    Ptr[A] a = null\n"
+        + "    Ptr[A] b = a\n"
+        + "    print(\"P=\" + _str(b == null))\n}\n")
+    ce.expect_ok(m15ptr_ok, "Ptr[T] 同元素类型赋值不得误报", "P=true")
+
+    // ---- 跨模块泛型函数的**显式类型实参**要代入形参再判（2026-12-02 压测发现）----
+    //   修前：模块函数参数检查里，形参含未代入的 T（`func idf[T](T x)`）就整位跳过，
+    //   调用点写的 `[SongRow]` **没代入**（返回类型那段 v31 早做了，参数这段漏了）⇒
+    //   `m.idf[SongRow]("hello")` 静默通过，而同文件同写法会报。
+    //   ⚠ 顺带修了一个**编译期 SIGSEGV**：跨模块泛型方法 `u.idf[SongRow](...)` 在
+    //   AST_MODULE_CALL→AST_CALL 的 union 改型时没搬泛型字段 ⇒ ast_free 二次 free。
+    files.write(dirs.join(m15dir, "m15_gfun_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export func idf[T](T x): T { return x }\n\n"
+        + "export struct Util {\n    int n = 0\n"
+        + "    func idf[U](U x): U { return x }\n}\n")
+    var m15gf_bad = dirs.join(m15dir, "m15_gfun_bad.leno")
+    files.write(m15gf_bad,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\n\n"
+        + "main() {\n"
+        + "    SongRow s = m.idf[SongRow](\"hello\")\n"
+        + "    print(_str(s))\n}\n")
+    ce.expect_error(m15gf_bad, "跨模块泛型函数：显式类型实参要代入形参再判（idf[SongRow](\"hello\")）",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 5)
+    // 正例：实参一致 + 跨模块泛型方法显式实参（同时是 SIGSEGV 回归守卫）
+    var m15gf_ok = dirs.join(m15dir, "m15_gfun_ok.leno")
+    files.write(m15gf_ok,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\nuse m.Util\n\n"
+        + "main() {\n"
+        + "    SongRow s = m.idf[SongRow](new SongRow())\n"
+        + "    Util u = new Util()\n"
+        + "    SongRow t = u.idf[SongRow](new SongRow())\n"
+        + "    print(\"G=\" + _str(s.id + t.id))\n}\n")
+    ce.expect_ok(m15gf_ok, "跨模块泛型函数/方法显式实参一致时通过（且不得崩溃）", "G=0")
+
+    // ---- 跨模块泛型**方法**的显式类型实参要代入形参（2026-12-02，`.lenosymc` v55）----
+    //   修前符号表只存 param_generic_names（每参用到哪个泛型名），没有方法类型形参的**声明顺序**
+    //   ⇒ `u.idf[SongRow]("hello")` 的 `[SongRow]` 无处可代 ⇒ 形参 `U` 整位跳过、静默通过
+    //   （同文件同写法会报）。本用例排在 m15gf_bad/ok 之后 ⇒ 编译时模块已在缓存里，
+    //   同时验证 v55 方法段往返能带回 type_param_names ✓
+    var m15gmeth_bad = dirs.join(m15dir, "m15_gmeth_bad.leno")
+    files.write(m15gmeth_bad,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\nuse m.Util\n\n"
+        + "main() {\n"
+        + "    Util u = new Util()\n"
+        + "    SongRow s = u.idf[SongRow](\"hello\")\n"
+        + "    print(_str(s))\n}\n")
+    ce.expect_error(m15gmeth_bad, "跨模块泛型方法：显式类型实参要代入形参再判（u.idf[SongRow](\"hello\")）",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 7)
+    // 同款的 **extend 泛型方法**：扩展方法登记在 ModuleExtendSymbol 的 extends 里（不在 ss->methods）
+    //   ⇒ mp_names 查找也要覆盖 extends（v55 顺带补）。
+    files.write(dirs.join(m15dir, "m15_gext2_base.leno"),
+        "export struct SongRow { int id = 0 }\nexport struct Player { int n = 0 }\n")
+    files.write(dirs.join(m15dir, "m15_gext2_ext.leno"),
+        "import \"m15_gext2_base.leno\" as b\nuse b.SongRow\nuse b.Player\n\n"
+        + "extend b.Player {\n    func idf[U](U x): U { return x }\n}\n")
+    var m15gext2_bad = dirs.join(m15dir, "m15_gext2_bad.leno")
+    files.write(m15gext2_bad,
+        "import \"m15_gext2_base.leno\" as b\nimport \"m15_gext2_ext.leno\" as e\n"
+        + "use b.SongRow\nuse b.Player\n\n"
+        + "main() {\n    Player p = new Player()\n    SongRow s = p.idf[SongRow](\"hello\")\n"
+        + "    print(_str(s.id))\n}\n")
+    ce.expect_error(m15gext2_bad, "跨模块 extend 泛型方法：显式类型实参要代入再判",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 8)
+
+    // ---- 泛型方法的**返回类型**也要按显式类型实参代入（2026-12-02，同日压测）----
+    //   修前 `func idf[U](U x): U` 的调用结果静态类型停在未约束的 `U`
+    //   （type_is_compatible 对泛型参数放行）⇒ `string s = u.idf[SongRow](new SongRow())`
+    //   静默通过、运行期把 SongRow 塞进 string。**本地与跨模块都中招**。
+    var m15gret = dirs.join(m15dir, "m15_gret_bad.leno")
+    files.write(m15gret,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\nuse m.Util\n\n"
+        + "main() {\n"
+        + "    Util u = new Util()\n"
+        + "    string s = u.idf[SongRow](new SongRow())\n"
+        + "    print(s)\n}\n")
+    ce.expect_error(m15gret, "泛型方法返回类型：显式类型实参要代入（返回 SongRow 不能赋给 string）",
+        "变量 's' 声明类型与初始化值类型不匹配", 7)
+
+    // ---- 安全访问 `u?.m(args)` 的方法实参也要检查（2026-12-02 压测发现）----
+    //   修前 AST_SAFE_ACCESS 只 visit 实参、**从不比对签名** ⇒ `Util? u; u?.take("hello")`
+    //   （take 要 SongRow）编译全绿、运行期才炸；同文件与跨模块都中招。
+    var m15safe = dirs.join(m15dir, "m15_safe_bad.leno")
+    files.write(m15safe,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func take(SongRow x): int { return 1 }\n}\n"
+        + "main() {\n    Util? u = new Util()\n    print(_str(u?.take(\"hello\")))\n}\n")
+    ce.expect_error(m15safe, "安全访问 u?.m(args) 的实参也要类型检查",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 8)
+    var m15safe_ok = dirs.join(m15dir, "m15_safe_ok.leno")
+    files.write(m15safe_ok,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func take(SongRow x): int { return 1 }\n}\n"
+        + "main() {\n    Util? u = new Util()\n    SongRow s = new SongRow()\n"
+        + "    print(\"S=\" + _str(u?.take(s)))\n}\n")
+    ce.expect_ok(m15safe_ok, "安全访问实参一致时不得误报", "S=1")
+
+    // ---- face 方法级泛型：给**定向**报错（2026-12-02）----
+    //   不支持 `func idf[U](U x): U`（泛型应放到 face 上）；此前落到「face 中只允许方法签名」
+    //   +「同一行必须用 ';'」，看不出真因。这里钉住定向文案。
+    var m15facegen = dirs.join(m15dir, "m15_facegen.leno")
+    files.write(m15facegen,
+        "face Loader {\n    func idf[U](U x): U\n}\n\nmain() { print(\"hi\") }\n")
+    ce.expect_error(m15facegen, "face 方法级泛型要定向报错（提示把泛型放到 face 上）",
+        "face 方法不支持自己的类型形参", 2)
+
+    // ---- 链式方法调用 `makeUtil().take(x)` 的实参也要检查（2026-12-02 压测发现）----
+    //   接收者是表达式（非裸变量）时，普通 `u.take(...)` 走的那条 AST_MODULE_CALL 检查不到，
+    //   另一条 struct 分支实测也没走到 ⇒ 实参一个都不比、编译全绿运行期才炸。
+    var m15chain = dirs.join(m15dir, "m15_chain_bad.leno")
+    files.write(m15chain,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func take(SongRow x): int { return 1 }\n}\n"
+        + "func makeUtil(): Util { return new Util() }\n"
+        + "main() {\n    print(_str(makeUtil().take(\"hello\")))\n}\n")
+    ce.expect_error(m15chain, "链式方法调用 makeUtil().take(...) 的实参要检查",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 8)
+    var m15chain_ok = dirs.join(m15dir, "m15_chain_ok.leno")
+    files.write(m15chain_ok,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func take(SongRow x): int { return 1 }\n}\n"
+        + "func makeUtil(): Util { return new Util() }\n"
+        + "main() {\n    print(\"C=\" + _str(makeUtil().take(new SongRow())))\n}\n")
+    ce.expect_ok(m15chain_ok, "链式方法调用实参一致时不得误报", "C=1")
+
+    // ---- 同文件泛型 struct 方法的**返回类型**要按接收者实参代入（2026-12-02 压测）----
+    //   修前只查导入模块符号表 ⇒ 本地 `Box[int].get(): T` 停在 T ⇒ `string s = b.get()` 静默
+    //   通过（运行期把 int 塞进 string）；链式 `bb.get().get()` 还会报「泛型参数 'T' 没有约束」
+    //   的**假错**（合法代码被拒）。跨模块那条本来是对的，坏的是同文件。
+    var m15loc = dirs.join(m15dir, "m15_local_gret_bad.leno")
+    files.write(m15loc,
+        "struct Box[T] {\n    T v\n    func get(): T { return self.v }\n}\n"
+        + "main() {\n    Box[int] b = new Box[int](v=5)\n    string s = b.get()\n"
+        + "    print(s)\n}\n")
+    ce.expect_error(m15loc, "同文件泛型 struct 方法返回类型要代入（Box[int].get(): T）",
+        "变量 's' 声明类型与初始化值类型不匹配", 7)
+    var m15loc_ok = dirs.join(m15dir, "m15_local_gret_ok.leno")
+    files.write(m15loc_ok,
+        "struct Box[T] {\n    T v\n    func get(): T { return self.v }\n}\n"
+        + "main() {\n    Box[int] b = new Box[int](v=5)\n    int n = b.get()\n"
+        + "    print(\"L=\" + _str(n))\n}\n")
+    ce.expect_ok(m15loc_ok, "同文件泛型 struct 返回类型代入后合法赋值不得误报", "L=5")
+    var m15loc_chain = dirs.join(m15dir, "m15_local_gret_chain.leno")
+    files.write(m15loc_chain,
+        "struct Box[T] {\n    T v\n    func get(): T { return self.v }\n}\n"
+        + "main() {\n    Box[Box[int]] bb = new Box[Box[int]](v=new Box[int](v=7))\n"
+        + "    int n = bb.get().get()\n    print(\"C=\" + _str(n))\n}\n")
+    ce.expect_ok(m15loc_chain, "泛型 struct 方法的链式调用（bb.get().get()）不得误报", "C=7")
+
+    // ---- 泛型方法的类型实参**没显式写**时要从实参推断（2026-12-02 压测）----
+    //   修前返回类型停在未约束的 U（type_is_compatible 对泛型参数放行）⇒
+    //   `string s = u.idf(new SongRow())` 静默通过、运行期把 struct 塞进 string。
+    //   同文件与跨模块都中招（自由泛型函数一直是会推断的）。
+    var m15inf = dirs.join(m15dir, "m15_infer_bad.leno")
+    files.write(m15inf,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func idf[U](U x): U { return x }\n}\n"
+        + "main() {\n    Util u = new Util()\n    string s = u.idf(new SongRow())\n"
+        + "    print(s)\n}\n")
+    ce.expect_error(m15inf, "泛型方法未写显式实参：返回类型要从实参推断（同文件）",
+        "变量 's' 声明类型与初始化值类型不匹配", 8)
+    var m15inf_mod = dirs.join(m15dir, "m15_infer_mod_bad.leno")
+    files.write(m15inf_mod,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\nuse m.Util\n\n"
+        + "main() {\n    Util u = new Util()\n    string s = u.idf(new SongRow())\n"
+        + "    print(s)\n}\n")
+    ce.expect_error(m15inf_mod, "泛型方法未写显式实参：返回类型要从实参推断（跨模块）",
+        "变量 's' 声明类型与初始化值类型不匹配", 7)
+    var m15inf_ok = dirs.join(m15dir, "m15_infer_ok.leno")
+    files.write(m15inf_ok,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func idf[U](U x): U { return x }\n}\n"
+        + "main() {\n    Util u = new Util()\n    SongRow r = u.idf(new SongRow())\n"
+        + "    print(\"M=\" + _str(r.id))\n}\n")
+    ce.expect_ok(m15inf_ok, "同文件泛型方法推断出的返回类型合法赋值不得误报", "M=0")
+    var m15inf_mod_ok = dirs.join(m15dir, "m15_infer_mod_ok.leno")
+    files.write(m15inf_mod_ok,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\nuse m.Util\n\n"
+        + "main() {\n    Util u = new Util()\n    SongRow r = u.idf(new SongRow())\n"
+        + "    print(\"N=\" + _str(r.id))\n}\n")
+    ce.expect_ok(m15inf_mod_ok, "跨模块泛型方法推断出的返回类型合法赋值不得误报", "N=0")
+
+    // ---- 方法自己的类型形参与 struct 同名（影子）时，方法级优先（2026-12-02 压测）----
+    //   `Box[T] { func conv[T](T x): T }`：接收者这层不能先把 T 代成 int，否则方法的
+    //   `[SongRow]` 无处可代 ⇒ 形参按 int 检查（把 42 收下），运行期才在字段访问处炸。
+    var m15shadow = dirs.join(m15dir, "m15_shadow_bad.leno")
+    files.write(m15shadow,
+        "struct SongRow { int id = 0 }\nstruct Box[T] {\n    T v\n"
+        + "    func conv[T](T x): T { return x }\n}\n"
+        + "main() {\n    Box[int] b = new Box[int](v=1)\n"
+        + "    SongRow r = b.conv[SongRow](42)\n    print(_str(r.id))\n}\n")
+    ce.expect_error(m15shadow, "方法类型形参遮蔽 struct 同名形参：显式实参要代到方法侧",
+        "Box.conv 第 1 个参数类型不匹配: 期望 struct SongRow, 实际 int", 8)
+    var m15shadow_ok = dirs.join(m15dir, "m15_shadow_ok.leno")
+    files.write(m15shadow_ok,
+        "struct SongRow { int id = 0 }\nstruct Box[T] {\n    T v\n"
+        + "    func conv[T](T x): T { return x }\n}\n"
+        + "main() {\n    Box[int] b = new Box[int](v=1)\n"
+        + "    SongRow r = b.conv[SongRow](new SongRow())\n    print(\"D=\" + _str(r.id))\n}\n")
+    ce.expect_ok(m15shadow_ok, "影子类型形参的合法调用不得误报", "D=0")
+
+    // ---- 安全访问 + **同文件**泛型 struct：接收者实参要代入形参（2026-12-02 压测）----
+    //   修前占位检查器的 gp 表只查导入模块符号表 ⇒ `Box[int]? b; b?.put("hello")`
+    //   的 `put(T)` 停在 T ⇒ 静默收下 string（运行期 int 字段被写成字符串）。
+    var m15safe_gen = dirs.join(m15dir, "m15_safe_generic_bad.leno")
+    files.write(m15safe_gen,
+        "struct Box[T] {\n    T v\n    func put(T x) { self.v = x }\n}\n"
+        + "main() {\n    Box[int]? b = new Box[int](v=1)\n    b?.put(\"hello\")\n"
+        + "    print(\"ok\")\n}\n")
+    ce.expect_error(m15safe_gen, "安全访问 + 同文件泛型 struct：实参要按接收者代入再判",
+        "put 第 1 个参数类型不匹配: 期望 int, 实际 string", 7)
+    var m15safe_gen_ok = dirs.join(m15dir, "m15_safe_generic_ok.leno")
+    files.write(m15safe_gen_ok,
+        "struct Box[T] {\n    T v\n    func put(T x) { self.v = x }\n}\n"
+        + "main() {\n    Box[int]? b = new Box[int](v=1)\n    b?.put(2)\n"
+        + "    print(\"E=ok\")\n}\n")
+    ce.expect_ok(m15safe_gen_ok, "安全访问 + 泛型 struct 的合法实参不得误报", "E=ok")
+
+    // ---- 链式调用 + 方法自己的显式类型实参（2026-12-02 压测）----
+    //   `mkBox().putarr[int](["a"])`：接收者是表达式 ⇒ 占位检查器要能从**同文件**方法 AST
+    //   取到 `[U]`（此前只查导入符号表 ⇒ U 无处可代 ⇒ 实参静默通过）。
+    var m15chain_gen = dirs.join(m15dir, "m15_chain_generic_bad.leno")
+    files.write(m15chain_gen,
+        "struct Box[T] {\n    T v\n    func putarr[U](Array[U] xs) { }\n}\n"
+        + "func mkBox(): Box[int] { return new Box[int](v=1) }\n"
+        + "main() {\n    mkBox().putarr[int]([\"a\"])\n    print(\"done\")\n}\n")
+    ce.expect_error(m15chain_gen, "链式调用 + 方法显式类型实参要代入形参再判",
+        "第 1 个参数类型不匹配: 期望 Array[int], 实际 Array[string]", 7)
+
+    // ---- 方法的类型实参**个数**要校验（与自由函数同口径；2026-12-02 压测）----
+    //   修前 `u.take[int](...)`（非泛型方法）/ `u.idf[int, string](...)`（只有 1 个形参）
+    //   都静默通过：多写的直接丢、少写的悬空，用户看不出自己写错了。
+    var m15tpcount = dirs.join(m15dir, "m15_tpcount_bad.leno")
+    files.write(m15tpcount,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func take(SongRow r): int { return r.id }\n"
+        + "    func idf[U](U x): U { return x }\n}\n"
+        + "main() {\n    Util u = new Util()\n    int a = u.take[int](new SongRow())\n"
+        + "    print(_str(a))\n}\n")
+    ce.expect_error(m15tpcount, "非泛型方法写类型实参要报错",
+        "方法 'take' 不是泛型方法，不能写类型参数", 9)
+    var m15tpcount2 = dirs.join(m15dir, "m15_tpcount2_bad.leno")
+    files.write(m15tpcount2,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func idf[U](U x): U { return x }\n}\n"
+        + "main() {\n    Util u = new Util()\n    int a = u.idf[int, string](1)\n"
+        + "    print(_str(a))\n}\n")
+    ce.expect_error(m15tpcount2, "方法类型实参个数不匹配要报错",
+        "方法 'idf' 需要 1 个类型参数，实际写了 2 个", 8)
+    var m15tpcount_ok = dirs.join(m15dir, "m15_tpcount_ok.leno")
+    files.write(m15tpcount_ok,
+        "struct Util {\n    int n = 0\n    func idf[U](U x): U { return x }\n}\n"
+        + "main() {\n    Util u = new Util()\n    int a = u.idf[int](2)\n"
+        + "    print(\"F=\" + _str(a))\n}\n")
+    ce.expect_ok(m15tpcount_ok, "泛型方法写对类型实参个数不得误报", "F=2")
+
+    // ---- and/or 的静态类型 = **操作数的类型**（2026-12-02 压测）----
+    //   `and`/`or` 是 Python 式**返回操作数**（运行期实测 `1 and 2` = 2、`"" or "hello"` = "hello"），
+    //   而静态类型此前**写死 bool** ⇒ `bool b = "" or "hello"` 编过、运行期把 string 存进 bool。
+    var m15andor = dirs.join(m15dir, "m15_andor_bad.leno")
+    files.write(m15andor,
+        "main() {\n    bool b = \"\" or \"hello\"\n    print(b)\n}\n")
+    ce.expect_error(m15andor, "and/or 返回操作数：string 结果不能赋给 bool",
+        "变量 'b' 声明类型与初始化值类型不匹配", 2)
+    var m15andor_ok = dirs.join(m15dir, "m15_andor_ok.leno")
+    files.write(m15andor_ok,
+        "main() {\n    int n = 1 or 0\n    int a = 1\n    int c = 2\n"
+        + "    if a and c { print(\"A=\" + _str(n)) }\n}\n")
+    ce.expect_ok(m15andor_ok, "and/or 操作数同类型时按该类型推断（条件仍按真值）", "A=1")
+
+    // ---- map/filter/sort/reduce 的**回调签名**要按数组元素类型校验（2026-12-02 压测）----
+    //   原生表只登记裸 `TYPE_FUNCTION`（没有签名）⇒ 回调把元素声明成别的类型时编译全绿、
+    //   运行期静默错值（实测 `Array[int].map(func(string s) { return s + "!" })` 不报错）。
+    var m15cbm = dirs.join(m15dir, "m15_cb_map_bad.leno")
+    files.write(m15cbm,
+        "main() {\n    Array[int] xs = [1, 2, 3]\n"
+        + "    var ys = xs.map(func(string s) { return s + \"!\" })\n"
+        + "    print(_str(ys.len()))\n}\n")
+    ce.expect_error(m15cbm, "map 回调第 1 个参数要能接收数组元素",
+        "方法 'map' 的回调第 1 个参数类型不匹配: 期望元素类型 int, 实际 string", 3)
+    var m15cbsort = dirs.join(m15dir, "m15_cb_sort_bad.leno")
+    files.write(m15cbsort,
+        "main() {\n    Array[int] xs = [3, 1, 2]\n"
+        + "    xs.sort(func(string a, string b) {\n"
+        + "        if a < b { return -1 }\n        if a > b { return 1 }\n        return 0\n    })\n"
+        + "    print(_str(xs))\n}\n")
+    ce.expect_error(m15cbsort, "sort 比较器的两个形参都要能接收数组元素",
+        "方法 'sort' 的回调第 1 个参数类型不匹配: 期望元素类型 int, 实际 string", 3)
+    var m15cbred = dirs.join(m15dir, "m15_cb_reduce_bad.leno")
+    files.write(m15cbred,
+        "main() {\n    Array[int] xs = [1, 2, 3]\n"
+        + "    var acc = xs.reduce(func(string acc0, string x) { return acc0 }, \"\")\n"
+        + "    print(acc)\n}\n")
+    ce.expect_error(m15cbred, "reduce 回调第 2 个参数（元素）要能接收数组元素",
+        "方法 'reduce' 的回调第 2 个参数类型不匹配: 期望元素类型 int, 实际 string", 3)
+    var m15cbmod = dirs.join(m15dir, "m15_cb_module_bad.leno")
+    files.write(m15cbmod,
+        "import arrays\nmain() {\n    Array[int] xs = [1, 2]\n"
+        + "    var ys = arrays.map(xs, func(string s) { return s })\n"
+        + "    print(_str(ys.len()))\n}\n")
+    ce.expect_error(m15cbmod, "模块形态 arrays.map(xs, cb) 的回调签名同样要校验",
+        "方法 'map' 的回调第 1 个参数类型不匹配: 期望元素类型 int, 实际 string", 4)
+    var m15cbok = dirs.join(m15dir, "m15_cb_ok.leno")
+    files.write(m15cbok,
+        "struct SongRow { int id = 0 }\nmain() {\n"
+        + "    Array[SongRow] rows = [new SongRow(id=2), new SongRow(id=1)]\n"
+        + "    rows.sort(func(SongRow a, SongRow b) { return a.id - b.id })\n"
+        + "    Array[int] xs = [1, 2, 3]\n"
+        + "    var ys = xs.map(func(float x) { return x })\n"
+        + "    var zs = xs.filter(func(int x, any i) { return x > 1 })\n"
+        + "    print(\"B=\" + _str(rows[0].id) + \":\" + _str(ys.len()) + \":\" + _str(zs.len()))\n}\n")
+    ce.expect_ok(m15cbok, "回调签名合法（struct 比较器/数值提升/any 索引）不得误报", "B=1:3:2")
+
+    // ---- filter 的回调必须返回 bool（2026-12-03 压测）----
+    //   arr_filter 只认 `val_is_bool(pred) && val_as_bool(pred)`：回调 `return 1` 时
+    //   运行期**静默当 false**，结果恒为空数组；而 `if 1` / `while 5` 又走真值判断
+    //   ⇒ 同一份"非 0 为真"的直觉在 filter 里失效，且编译零诊断。
+    var m15cbfilter = dirs.join(m15dir, "m15_cb_filter_bad.leno")
+    files.write(m15cbfilter,
+        "main() {\n    Array[int] xs = [1, 2, 3]\n"
+        + "    var ys = xs.filter(func(int x) { return x })\n"
+        + "    print(_str(ys.len()))\n}\n")
+    ce.expect_error(m15cbfilter, "filter 回调必须返回 bool（返回 int 会被静默当 false）",
+        "方法 'filter' 的回调必须返回 bool，实际返回 int", 3)
+
+    // ---- 无比较器的 sort() 对对象元素静默无操作（2026-12-03 压测）----
+    //   value_compare_for_sort 对同类对象全判相等 ⇒ struct/Array/bool 等数组 sort() 后
+    //   原样不动，编译却零诊断。数字/字符串/enum（运行期 int）才走内置顺序。
+    var m15sortbare = dirs.join(m15dir, "m15_sort_bare_bad.leno")
+    files.write(m15sortbare,
+        "struct P { int x = 0 }\nmain() {\n"
+        + "    Array[P] a = [new P(x=2), new P(x=1)]\n"
+        + "    a.sort()\n    print(_str(a[0].x))\n}\n")
+    ce.expect_error(m15sortbare, "无比较器的 sort() 不能给 struct 元素排序",
+        "sort() 不带比较器无法给 struct P 元素排序", 4)
+    var m15sortok = dirs.join(m15dir, "m15_sort_bare_ok.leno")
+    files.write(m15sortok,
+        "struct P { int x = 0 }\nmain() {\n"
+        + "    Array[int] a = [2, 1]\n    a.sort()\n"
+        + "    Array[string] b = [\"b\", \"a\"]\n    b.sort()\n"
+        + "    Array[P] c = [new P(x=2), new P(x=1)]\n"
+        + "    c.sort(func(P x, P y) { return x.x - y.x })\n"
+        + "    print(\"S=\" + _str(a[0]) + \":\" + b[0] + \":\" + _str(c[0].x))\n}\n")
+    ce.expect_ok(m15sortok, "数字/字符串 sort() 与 struct 带比较器不得误报", "S=1:a:1")
+
+    // ---- 函数类型**字段**的调用：实参也要按签名校验（2026-12-02 压测）----
+    //   此前只推返回类型、实参一个都不比 ⇒ `s.cb("hello")` 编过，运行期把 string
+    //   塞进 `func(int):int` 的回调（静默错值）；`s.cb(1, 2)` 多传也照收。
+    var m15fld = dirs.join(m15dir, "m15_fieldcall_bad.leno")
+    files.write(m15fld,
+        "struct S {\n    func(int):int cb = null\n}\n"
+        + "main() {\n    S s = new S()\n    s.cb = func(int x) { return x }\n"
+        + "    print(_str(s.cb(\"hello\")))\n}\n")
+    ce.expect_error(m15fld, "函数类型字段调用：实参类型要按签名校验",
+        "函数类型字段 'cb' 第 1 个参数类型不匹配：期望 'int'，实际 'string'", 7)
+    var m15fld2 = dirs.join(m15dir, "m15_fieldcall_arity_bad.leno")
+    files.write(m15fld2,
+        "struct S {\n    func(int):int cb = null\n}\n"
+        + "main() {\n    S s = new S()\n    s.cb = func(int x) { return x }\n"
+        + "    print(_str(s.cb(1, 2)))\n}\n")
+    ce.expect_error(m15fld2, "函数类型字段调用：多传实参要报错",
+        "函数类型字段 'cb' 的签名最多 1 个参数，实际传入 2 个", 7)
+    var m15fld_ok = dirs.join(m15dir, "m15_fieldcall_ok.leno")
+    files.write(m15fld_ok,
+        "struct S {\n    func(int):int cb = null\n}\n"
+        + "main() {\n    S s = new S()\n    s.cb = func(int x) { return x * 2 }\n"
+        + "    print(\"H=\" + _str(s.cb(3)))\n}\n")
+    ce.expect_ok(m15fld_ok, "函数类型字段的合法调用不得误报", "H=6")
+
+    // ---- reduce 的**累加器**类型要能接收初始值（2026-12-02 压测）----
+    //   `xs.reduce(func(string a, int x): string { return a }, 0)`：初始值是 int，
+    //   累加器却声明成 string ⇒ 编译全绿、运行期 acc 是 int，静态类型却是 string。
+    var m15racc = dirs.join(m15dir, "m15_reduce_acc_bad.leno")
+    files.write(m15racc,
+        "main() {\n    Array[int] xs = [1, 2]\n"
+        + "    var acc = xs.reduce(func(string a, int x): string { return a }, 0)\n"
+        + "    print(_str(acc))\n}\n")
+    ce.expect_error(m15racc, "reduce 回调的累加器要能接收初始值类型",
+        "方法 'reduce' 的回调第 1 个参数（累加器）类型不匹配: 期望能接收 int", 3)
+    var m15racc_ok = dirs.join(m15dir, "m15_reduce_acc_ok.leno")
+    files.write(m15racc_ok,
+        "main() {\n    Array[int] xs = [1, 2, 3]\n"
+        + "    int a = xs.reduce(func(int acc, int x) { return acc + x }, 0)\n"
+        + "    int b = xs.reduce(func(int acc, int x) { return acc + x })\n"
+        + "    print(\"R=\" + _str(a) + \":\" + _str(b))\n}\n")
+    ce.expect_ok(m15racc_ok, "reduce 累加器合法（带/不带初始值）不得误报", "R=6:6")
+
+    // ---- 容器里存的函数值**直接调用**（2026-12-03 压测）----
+    //   `Dict[string, func(int):int] d; d["f"]("hello")` 此前落进"按名分发"直接返回 any：
+    //   实参一个都不比，运行期把 string 塞进 int 回调（静默错值）。
+    var m15dictcb = dirs.join(m15dir, "m15_dict_callable_bad.leno")
+    files.write(m15dictcb,
+        "main() {\n    Dict[string, func(int):int] d = {}\n"
+        + "    d[\"f\"] = func(int x) { return x }\n"
+        + "    print(_str(d[\"f\"](\"hello\")))\n}\n")
+    ce.expect_error(m15dictcb, "Dict 里存的函数值直接调用：实参要按签名校验",
+        "下标取出的函数值 'f' 第 1 个参数类型不匹配：期望 'int'，实际 'string'", 4)
+    var m15dictcb_ok = dirs.join(m15dir, "m15_dict_callable_ok.leno")
+    files.write(m15dictcb_ok,
+        "main() {\n    Dict[string, func(int):int] d = {}\n"
+        + "    d[\"f\"] = func(int x) { return x * 2 }\n"
+        + "    int n = d[\"f\"](3)\n"
+        + "    print(\"V=\" + _str(n) + \":\" + _str(d.get(\"f\", null) != null))\n}\n")
+    ce.expect_ok(m15dictcb_ok, "Dict 函数值的合法调用 + d.get 不得误报", "V=6:true")
+
+    // ---- sort 比较器至少要能收 (a, b) 两个参数（2026-12-03 压测）----
+    //   只声明 1 个时运行期第二个形参是 null（比较器拿不到 b），静态零诊断。
+    var m15sorta = dirs.join(m15dir, "m15_sort_arity_bad.leno")
+    files.write(m15sorta,
+        "main() {\n    Array[int] xs = [3, 1, 2]\n"
+        + "    xs.sort(func(int a) { return a })\n"
+        + "    print(_str(xs))\n}\n")
+    ce.expect_error(m15sorta, "sort 比较器只声明 1 个参数要报错",
+        "方法 'sort' 的比较器需要 2 个参数（a, b），实际只声明了 1 个", 3)
+
+    // ---- threads.start / threads.parallel_for 回调的**实参类型**（2026-12-03 压测）----
+    //   `threads.start(worker, "hello")`（worker(int)）此前编译全绿，运行期把 string
+    //   原样塞进 int 形参（实测 `type(x)` = "string"）⇒ 函数体全在错的类型上跑、静默错值。
+    //   同款：`threads.parallel_for(n, func(string s))` 把 int 下标当字符串用。
+    var m15thread_bad = dirs.join(m15dir, "m15_thread_bad.leno")
+    files.write(m15thread_bad,
+        "import threads\n\n"
+        + "func worker(int x): int { return x * 2 }\n\n"
+        + "main() {\n    var t = threads.start(worker, \"hello\")\n"
+        + "    t.join()\n    print(\"done\")\n}\n")
+    ce.expect_error(m15thread_bad, "threads.start 入口函数的实参要按签名校验",
+        "threads.start() 入口函数的第 1 个参数类型不匹配：期望 'int'，实际 'string'", 6)
+    var m15thread_ok = dirs.join(m15dir, "m15_thread_ok.leno")
+    files.write(m15thread_ok,
+        "import threads\n\n"
+        + "func worker(int x): int { return x * 2 }\n\n"
+        + "main() {\n    var t = threads.start(worker, 21)\n"
+        + "    var r = t.join()\n    print(\"T=\" + _str(r))\n}\n")
+    ce.expect_ok(m15thread_ok, "threads.start 实参一致时不得误报", "T=42")
+
+    var m15pfor_bad = dirs.join(m15dir, "m15_pfor_bad.leno")
+    files.write(m15pfor_bad,
+        "import threads\n\n"
+        + "main() {\n    int n = threads.parallel_for(4, func(string s) { print(s) })\n"
+        + "    print(_str(n))\n}\n")
+    ce.expect_error(m15pfor_bad, "threads.parallel_for 回调第 1 个参数要能接收 int 下标",
+        "threads.parallel_for() 回调的第 1 个参数类型不匹配：期望能接收 int", 4)
+    var m15pfor_ok = dirs.join(m15dir, "m15_pfor_ok.leno")
+    files.write(m15pfor_ok,
+        "import threads\n\n"
+        + "main() {\n    int n = threads.parallel_for(3, func(int i) { print(\"i=\" + _str(i)) })\n"
+        + "    print(\"P=\" + _str(n))\n}\n")
+    ce.expect_ok(m15pfor_ok, "threads.parallel_for 合法回调不得误报", "P=3")
+
+    // ---- 泛型 struct 的 `is`/`as` 不区分类型实参（2026-12-03 压测）----
+    //   运行期 struct 只按**名字**比对（emit_type_spec 对 TYPE_STRUCT 只写 base 名、对象不带
+    //   泛型实参）⇒ `Box[int] 的值 is Box[string]` 恒为 true、`as Box[string]` 恒成功。
+    //   两侧实参不同时静态已可判定 ⇒ 编译期直接报错（否则静默进错分支 / 拿到"假"新类型）。
+    var m15boxis = dirs.join(m15dir, "m15_box_is_bad.leno")
+    files.write(m15boxis,
+        "struct Box[T] { int n = 0 }\n\n"
+        + "main() {\n    Box[int] b = new Box[int]()\n"
+        + "    if b is Box[string] { print(\"x\") }\n    print(\"done\")\n}\n")
+    ce.expect_error(m15boxis, "泛型 struct 的 is 不区分类型实参：Box[int] is Box[string] 要报错",
+        "`is` 对泛型 struct **不区分类型实参**", 5)
+    var m15boxas = dirs.join(m15dir, "m15_box_as_bad.leno")
+    files.write(m15boxas,
+        "struct Box[T] { int n = 0 }\n\n"
+        + "main() {\n    Box[int] b = new Box[int]()\n"
+        + "    var c = b as Box[string]\n    print(\"done\")\n}\n")
+    ce.expect_error(m15boxas, "泛型 struct 的 as 不区分类型实参：Box[int] as Box[string] 要报错",
+        "`as` 对泛型 struct **不区分类型实参**", 5)
+    var m15boxok = dirs.join(m15dir, "m15_box_same_ok.leno")
+    files.write(m15boxok,
+        "struct Box[T] { int n = 0 }\n\n"
+        + "main() {\n    Box[int] b = new Box[int]()\n"
+        + "    bool m = b is Box[int]\n    bool bare = b is Box\n"
+        + "    var c = b as Box[int]\n"
+        + "    print(\"B=\" + _str(m) + \":\" + _str(bare) + \":\" + _str(c.n))\n}\n")
+    ce.expect_ok(m15boxok, "泛型 struct 同实参 is/as 与裸 is Box 不得误报", "B=true:true:0")
+
+    // ---- `??` 右侧默认值的类型必须能赋给左侧非空类型（2026-12-03 压测）----
+    //   修前完全忽略右侧类型：`int? x; int z = x ?? "str"` 编译全绿、运行期 z 实际是
+    //   string（type(z) 实测 "string"，静默破坏静态类型）；`var v = y ?? 1.5` 的 v 静态
+    //   int、实际 float。只查「左侧具体 + 右侧非空具体」，可空/any/泛型/null 一律放过。
+    var m15coal = dirs.join(m15dir, "m15_coalesce_bad.leno")
+    files.write(m15coal,
+        "main() {\n    int? x = null\n"
+        + "    int z = x ?? \"str\"\n    print(_str(z))\n}\n")
+    ce.expect_error(m15coal, "?? 右侧默认值类型要能赋给左侧非空类型",
+        "`??` 右侧默认值的类型不匹配", 3)
+    var m15coalok = dirs.join(m15dir, "m15_coalesce_ok.leno")
+    files.write(m15coalok,
+        "main() {\n    int? a = null\n    int z = a ?? 7\n"
+        + "    float? b = null\n    float f = b ?? 0\n"
+        + "    string? s = null\n    string t = s ?? \"d\"\n"
+        + "    print(_str(z) + \":\" + _str(f) + \":\" + t)\n}\n")
+    ce.expect_ok(m15coalok, "?? 两侧类型一致（int/float/string）不得误报", "7:0:d")
+    // 两侧都可空：结果按可空推断；接进非空变量时由通用「可空表达式流入非空」警告拦下
+    var m15coalcb = dirs.join(m15dir, "m15_coalesce_bothnull.leno")
+    files.write(m15coalcb,
+        "main() {\n    int? a = null\n    int? b = null\n"
+        + "    int c = a ?? b\n    print(_str(c))\n}\n")
+    ce.expect_warning(m15coalcb, "?? 两侧都可空：结果接进非空变量要警告",
+        "可能为 null 的表达式", 4)
+    // 安全访问取字段也返回可空 ⇒ 接进非空变量同样要警告（原版只认裸变量 ⇒ 静默漏 null）
+    var m15safefld = dirs.join(m15dir, "m15_safe_field_null.leno")
+    files.write(m15safefld,
+        "struct S { int n = 0 }\nmain() {\n    S? s = null\n"
+        + "    int x = s?.n\n    print(_str(x))\n}\n")
+    ce.expect_warning(m15safefld, "s?.n 返回可空，接进非空变量要警告",
+        "可能为 null 的表达式", 4)
+
+    // ---- `as` 收窄自可空值：源为 null 时给 null，但结果按非空用（2026-12-03 压测）----
+    //   `int? a = null; int y = a as int` 得到 y=null、type(y)="null"（静默空值流入非空）。
+    var m15asn = dirs.join(m15dir, "m15_as_nullable.leno")
+    files.write(m15asn,
+        "main() {\n    int? a = null\n    int y = a as int\n    print(_str(y))\n}\n")
+    ce.expect_warning(m15asn, "as 收窄自可空值：结果按非空用要警告",
+        "`as` 的源是可空值", 3)
+
+    // ---- `-` `*` `/` `%` / 位运算也要拦容器/struct（2026-12-03 压测）----
+    //   此前只有 `+` 拦；`[1] * 2` / `[1] % 2` / `new S() - 1` 编过，运行期才报「操作数必须是数字」。
+    var m15ar = dirs.join(m15dir, "m15_arith_container_bad.leno")
+    files.write(m15ar,
+        "main() {\n    Array[int] a = [1, 2]\n"
+        + "    var b = a * 2\n    var c = a % 2\n    print(_str(b) + _str(c))\n}\n")
+    ce.expect_error(m15ar, "Array 参与乘法要编译期报错（此前运行期才炸）",
+        "不能参与乘法", 3)
+    ce.expect_error(m15ar, "Array 参与取模要编译期报错（此前运行期才炸）",
+        "不能参与取模", 4)
+    var m15arok = dirs.join(m15dir, "m15_arith_numeric_ok.leno")
+    files.write(m15arok,
+        "main() {\n    int a = 10\n    int x = a - 3\n    int y = a * 2\n"
+        + "    int z = a / 3\n    int m = a % 3\n    int b = a & 3\n"
+        + "    print(_str(x) + \":\" + _str(y) + \":\" + _str(z) + \":\" + _str(m) + \":\" + _str(b))\n}\n")
+    ce.expect_ok(m15arok, "合法数值运算（- * / % &）不得误报", "7:20:3:1:2")
+
+    // ---- `in` / `not in` 左侧类型与元素/键类型不兼容 ⇒ 恒 false（2026-12-03 压测）----
+    //   实测 `"x" in [1,2,3]`、`1 in Dict[string,int]`、struct in Array[int] 都静默 false。
+    //   ⚠ 两条断言必须用**两个文件**：`expect_warning` 是**真跑**，第一次编译成功会写
+    //     `.lenocache`，第二次跑同一文件命中缓存 ⇒ 不再做语义分析 ⇒ 警告不再出现，
+    //     看起来像"检查失效"（实测：断言拿到的是程序 stdout `falsefalse`）✓
+    var m15inArr = dirs.join(m15dir, "m15_in_arr_mismatch.leno")
+    files.write(m15inArr,
+        "main() {\n    Array[int] a = [1, 2]\n    bool b = \"x\" in a\n"
+        + "    print(_str(b))\n}\n")
+    ce.expect_warning(m15inArr, "in 左侧 string 与数组元素 int 不兼容要警告",
+        "`in` 左侧类型 'string' 与数组元素类型 'int' 不同", 3)
+    var m15inDict = dirs.join(m15dir, "m15_in_dict_mismatch.leno")
+    files.write(m15inDict,
+        "main() {\n    Dict[string, int] d = {\"k\": 1}\n    bool c = 1 in d\n"
+        + "    print(_str(c))\n}\n")
+    ce.expect_warning(m15inDict, "in 左侧 int 与字典键 string 不兼容要警告",
+        "`in` 左侧类型 'int' 与字典键类型 'string' 不同", 3)
+    var m15inok = dirs.join(m15dir, "m15_in_ok.leno")
+    files.write(m15inok,
+        "main() {\n    Array[int] a = [1, 2]\n    bool b = 2 in a\n"
+        + "    Dict[string, int] d = {\"k\": 1}\n    bool c = \"k\" in d\n"
+        + "    print(_str(b) + \":\" + _str(c))\n}\n")
+    ce.expect_ok(m15inok, "类型匹配的 in（数组元素 / 字典键）不得误报", "true:true")
+
+    // ---- 载荷 enum 的数组跨模块（2026-12-03 压测，`.lenosymc` v56）----
+    //   两个独立的坑：
+    //   ① 热缓存路径：type_info 的 TYPE_ENUM 段**不写 struct_name** ⇒ 缓存命中后
+    //     `Array[Msg]` 的元素是"无名 enum"，与载荷 enum 降级出的 `struct Msg` 判不兼容
+    //     ⇒ **冷编译通过、热编译报**「期望 Array[int], 实际 Array[struct Msg]」✗
+    //   ② 载荷 enum 被当成纯 int 枚举 ⇒ `Array[int]` 传 `Array[Msg]` 错误放行
+    //     （运行期 `ms[i].done` 才炸）；同文件一直报，只是跨模块没报 ⇒ 两副面孔
+    files.write(dirs.join(m15dir, "m15_penum_mod.leno"),
+        "export enum Msg {\n    progress(int done, int total)\n    finished(string p)\n}\n\n"
+        + "export func takeMsgs(Array[Msg] ms): int { return ms.len() }\n")
+    var penum_ok = dirs.join(m15dir, "m15_penum_ok.leno")
+    files.write(penum_ok,
+        "import \"m15_penum_mod.leno\" as m\nuse m.Msg\n\n"
+        + "main() {\n"
+        + "    Array[Msg] ms = [Msg.progress(1, 2)]\n"
+        + "    print(\"R=\" + _str(m.takeMsgs(ms)))\n}\n")
+    ce.expect_ok(penum_ok, "载荷 enum 数组跨模块不得误报（冷缓存）", "R=1")
+    // 同一条**再跑一次**：这次命中 `.lenocache`（热路径）—— ① 就在这里暴露
+    ce.expect_ok(penum_ok, "载荷 enum 数组跨模块不得误报（热缓存路径）", "R=1")
+    var penum_bad = dirs.join(m15dir, "m15_penum_bad.leno")
+    files.write(penum_bad,
+        "import \"m15_penum_mod.leno\" as m\n\n"
+        + "main() {\n"
+        + "    Array[int] ms = [1]\n"
+        + "    print(_str(m.takeMsgs(ms)))\n}\n")
+    ce.expect_error(penum_bad, "载荷 enum 是 struct 不是 int：Array[int] 传 Array[Msg] 要报",
+        "第 1 个参数类型不匹配", 5)
+
+    // ---- 跨模块泛型**函数**的约束也要校验（2026-12-03 压测，.lenosymc v57）----
+    //   同文件 `show(new Rock())`（show[T: Named]）会报，跨模块此前静默通过、运行期才炸
+    //   「不存在方法 name」。修法：函数符号表携带 type_param_constraints（v57 序列化），
+    //   跨模块调用点从实参推断单类型参数并校验。
+    files.write(dirs.join(m15dir, "m15_gcon_mod.leno"),
+        "export face Named {\n    func name(): string\n}\n"
+        + "export struct Dog impl Named {\n    int x = 0\n"
+        + "    func name(): string { return \"doggo\" }\n}\n"
+        + "export struct Rock {\n    int w = 0\n}\n"
+        + "export func show[T: Named](T x): string {\n    return x.name()\n}\n")
+    var gcon_bad = dirs.join(m15dir, "m15_gcon_bad.leno")
+    files.write(gcon_bad,
+        "import \"m15_gcon_mod.leno\" as m\nuse m.Dog\nuse m.Rock\n\n"
+        + "main() {\n    print(m.show(new Rock()))\n}\n")
+    ce.expect_error(gcon_bad, "跨模块泛型函数约束：Rock 未实现 Named 要报",
+        "类型 'Rock' 不满足约束 'Named'", 6)
+    var gcon_ok = dirs.join(m15dir, "m15_gcon_ok.leno")
+    files.write(gcon_ok,
+        "import \"m15_gcon_mod.leno\" as m\nuse m.Dog\n\n"
+        + "main() {\n    print(m.show(new Dog()))\n}\n")
+    ce.expect_ok(gcon_ok, "跨模块泛型函数约束：实现该 face 的实参不得误报", "doggo")
+
+    // ---- switch 的**区间 case** 也要判主题类型 / 空区间（2026-12-03 压测）----
+    //   区间只在数值 / enum 主题上生效；`switch s`（string）配 `case 1:2`（甚至
+    //   `case "a":"c"`）此前编译全绿、运行期永远不命中；空区间 `case 9:3` 也无诊断。
+    var m15swtype = dirs.join(m15dir, "m15_switch_range_type.leno")
+    files.write(m15swtype,
+        "main() {\n    string s = \"b\"\n    switch s {\n"
+        + "        case 1:2 { print(\"n\") }\n        default { print(\"d\") }\n    }\n}\n")
+    ce.expect_warning(m15swtype, "区间 case 的主题是 string 要警告（永远不命中）",
+        "case 区间只在数值 / enum 主题上生效", 4)
+    var m15swempty = dirs.join(m15dir, "m15_switch_range_empty.leno")
+    files.write(m15swempty,
+        "main() {\n    int x = 2\n    switch x {\n"
+        + "        case 9:3 { print(\"dead\") }\n        default { print(\"d\") }\n    }\n}\n")
+    ce.expect_warning(m15swempty, "空区间 case 要警告（永远不命中）",
+        "是空区间", 4)
+    var m15swok = dirs.join(m15dir, "m15_switch_range_ok.leno")
+    files.write(m15swok,
+        "main() {\n    int x = 2\n    string out = \"\"\n"
+        + "    switch x { case 1:5 { out = out + \"a\" } default { out = out + \"d\" } }\n"
+        + "    float f = 2.0\n"
+        + "    switch f { case 1:3 { out = out + \"b\" } default { out = out + \"d\" } }\n"
+        + "    print(out)\n}\n")
+    ce.expect_ok(m15swok, "int / float 主题的有效闭区间不得误报", "ab")
+
+    // ---- cstruct **数组字段元素**写越界字面量（2026-12-03 压测）----
+    //   同族的标量字段 `t.a = 300` 早已编译期报错，但元素写的目标是
+    //   `AST_INDEX(obj=`buf.data`, index=0)` ⇒ 原检查整块跳过；实测 u8 写 300
+    //   静默存成 44（不报错、不告警）。现在两种接收者形态（malloc / malloc_array）都拦。
+    var m15csarr = dirs.join(m15dir, "m15_cstruct_arr_bad.leno")
+    files.write(m15csarr,
+        "cstruct Buffer { u8 data[10] }\nmain() {\n    var b = Buffer.malloc()\n"
+        + "    b.data[0] = 300\n    print(_str(b.data[0]))\n}\n")
+    ce.expect_error(m15csarr, "cstruct 数组字段元素写越界要报错",
+        "cstruct 数组字段 'data' 的元素写越界", 4)
+    var m15csarr_ok = dirs.join(m15dir, "m15_cstruct_arr_ok.leno")
+    files.write(m15csarr_ok,
+        "cstruct Buffer { u8 data[10] }\nmain() {\n    var b = Buffer.malloc()\n"
+        + "    b.data[0] = 200\n    b.data[0] += 1\n"
+        + "    var w = Buffer.malloc_array(1)\n    w[0].data[1] = 255\n"
+        + "    print(_str(b.data[0]) + \":\" + _str(w[0].data[1]))\n}\n")
+    ce.expect_ok(m15csarr_ok, "cstruct 数组字段元素边界内写入不得误报", "201:255")
+    // 位域写越界（同族的第三种形态）：宽度只存在 AST 定义里，Symbol 只剩 u32/i32
+    var m15csbf = dirs.join(m15dir, "m15_cstruct_bitfield_bad.leno")
+    files.write(m15csbf,
+        "cstruct Flags { u32 x : 3 }\nmain() {\n    var f = Flags.malloc()\n"
+        + "    f.x = 9\n    print(_str(f.x))\n}\n")
+    ce.expect_warning(m15csbf, "cstruct 位域写超宽要警告（u32 : 3 只能 0~7）",
+        "cstruct 位域写入超出声明宽度：'x' 是 u32 : 3 位，只能存 0 ~ 7", 4)
+    var m15csbf_ok = dirs.join(m15dir, "m15_cstruct_bitfield_ok.leno")
+    files.write(m15csbf_ok,
+        "cstruct Flags { u32 x : 3; i8 y : 3 }\nmain() {\n    var f = Flags.malloc()\n"
+        + "    f.x = 7\n    f.y = -4\n    print(_str(f.x) + \":\" + _str(f.y))\n}\n")
+    ce.expect_ok(m15csbf_ok, "cstruct 位域边界内写入不得误报", "7:-4")
+
+    // ---- Array.join 的对象元素不再输出 "[object]"（2026-12-03 压测）----
+    //   文档说 join 会"自动转字符串"，但 struct / Array / Dict 此前一律 "[object]"，
+    //   与 `_str`（`P{x=1}` / `[1, 2]`）两套口径 ⇒ join 出来的内容静默丢光。
+    var m15join = dirs.join(m15dir, "m15_join_object_ok.leno")
+    files.write(m15join,
+        "struct P { int x = 7 }\nmain() {\n    Array[P] a = [new P(x=7)]\n"
+        + "    Array[Array[int]] b = [[1, 2]]\n"
+        + "    print(a.join(\",\") + \"|\" + b.join(\";\"))\n}\n")
+    ce.expect_ok(m15join, "join 的对象元素与 _str 同口径（不再是 [object]）", "P{x=7}|[1, 2]")
+
+    // ---- Array.sum() 只接受数字元素（2026-12-03 压测）----
+    //   arr_sum 运行期只认 int/bigint/float；struct/bool/string 会抛
+    //   「sum 只能用于数字数组」—— 编译期此前零诊断。
+    var m15sum = dirs.join(m15dir, "m15_sum_nonnum_bad.leno")
+    files.write(m15sum,
+        "struct P { int x = 0 }\nmain() {\n"
+        + "    Array[P] a = [new P(x=1)]\n    print(_str(a.sum()))\n}\n")
+    ce.expect_error(m15sum, "Array[struct].sum() 要报错（运行期必抛）",
+        "Array.sum() 只能用于数字数组，但元素类型是 struct P", 4)
+    var m15sum_ok = dirs.join(m15dir, "m15_sum_num_ok.leno")
+    files.write(m15sum_ok,
+        "enum E { A = 1; B = 2 }\nmain() {\n    Array[int] a = [1, 2]\n"
+        + "    Array[float] b = [1.5]\n    Array[E] e = [E.A, E.B]\n"
+        + "    print(_str(a.sum()) + \":\" + _str(b.sum()) + \":\" + _str(e.sum()))\n}\n")
+    ce.expect_ok(m15sum_ok, "数字 / enum 数组 sum() 不得误报", "3.0:1.5:3.0")
+
+    // ---- Array 回调声明了多余形参 ⇒ 多出来的恒为 null（2026-12-03 压测）----
+    //   map/filter/sort 只传 2 个、reduce 传 3 个；实测 `map(func(int x,int i,string z)
+    //   { return z + "!" })` 静默产出 "null!"（string 拼接把 null 变成 "null"）。
+    var m15cbextra = dirs.join(m15dir, "m15_cb_extra_param.leno")
+    files.write(m15cbextra,
+        "main() {\n    Array[int] a = [1, 2]\n"
+        + "    var b = a.map(func(int x, int i, string z) { return z + \"!\" })\n"
+        + "    print(b.join(\",\"))\n}\n")
+    ce.expect_warning(m15cbextra, "map 回调多声明形参要警告（运行期恒为 null）",
+        "回调只接收 2 个参数（元素、索引）", 3)
+    var m15cbextra_ok = dirs.join(m15dir, "m15_cb_arity_ok.leno")
+    files.write(m15cbextra_ok,
+        "main() {\n    Array[int] a = [1, 2, 3]\n"
+        + "    var b = a.map(func(int x, int i) { return x })\n"
+        + "    var c = a.reduce(func(int acc, int x, int i) { return acc + x }, 0)\n"
+        + "    Array[int] d = [2, 1]\n    d.sort(func(int x, int y) { return x - y })\n"
+        + "    print(_str(b.len()) + \":\" + _str(c) + \":\" + _str(d[0]))\n}\n")
+    ce.expect_ok(m15cbextra_ok, "回调形参个数恰好匹配时不得误报", "3:6:1")
+
+    // ---- reduce 回调的返回类型要能流回累加器（2026-12-03 压测）----
+    //   `reduce(func(int acc, int x) { return "s" }, 0)` 编译全绿，运行期第二回合
+    //   把 string 当 int 累加器传回（`_int(acc)` 才炸）。
+    var m15redret = dirs.join(m15dir, "m15_reduce_ret_bad.leno")
+    files.write(m15redret,
+        "main() {\n    Array[int] a = [1, 2]\n"
+        + "    var r = a.reduce(func(int acc, int x) { return \"s\" }, 0)\n"
+        + "    print(r)\n}\n")
+    ce.expect_error(m15redret, "reduce 回调返回类型与累加器不兼容要报错",
+        "方法 'reduce' 的回调返回类型 string 要能赋给累加器形参 int", 3)
+    var m15redret_ok = dirs.join(m15dir, "m15_reduce_ret_ok.leno")
+    files.write(m15redret_ok,
+        "main() {\n    Array[int] a = [1, 2, 3]\n"
+        + "    int s = a.reduce(func(int acc, int x) { return acc + x }, 0)\n"
+        + "    float f = a.reduce(func(float acc, int x) { return acc + _float(x) }, 0)\n"
+        + "    print(_str(s) + \":\" + _str(f))\n}\n")
+    ce.expect_ok(m15redret_ok, "int / float 累加器的合法 reduce 不得误报", "6:6.0")
+
+    // ---- map 回调没有返回值（或只返回 null）⇒ 结果元素全是 null（2026-12-03 压测）----
+    //   返回规格会回落成「与接收者同元素类型」⇒ `Array[int] b = a.map(no-return)` 编译全绿，
+    //   运行期 b 的每个元素都是 null（类型谎报）。
+    var m15mapnull = dirs.join(m15dir, "m15_map_no_return.leno")
+    files.write(m15mapnull,
+        "main() {\n    Array[int] a = [1, 2]\n"
+        + "    Array[int] b = a.map(func(int x) { print(x) })\n"
+        + "    print(_str(b[0]))\n}\n")
+    ce.expect_error(m15mapnull, "map 回调没有返回值要报错",
+        "方法 'map' 的回调必须返回非 null 的值", 3)
+    var m15mapnull_ok = dirs.join(m15dir, "m15_map_return_ok.leno")
+    files.write(m15mapnull_ok,
+        "main() {\n    Array[int] a = [1, 2]\n"
+        + "    Array[int] b = a.map(func(int x) { return x * 2 })\n"
+        + "    print(_str(b[0]) + \":\" + _str(b[1]))\n}\n")
+    ce.expect_ok(m15mapnull_ok, "map 回调有返回值时不得误报", "2:4")
+
+    // ---- 载荷 enum 的 switch case 写成纯数字 ⇒ 按隐藏 tag 匹配（2026-12-03 压测）----
+    //   `case 0` 会命中第 0 个成员；成员声明顺序一变就静默走错分支，源码里看不出 0 是谁。
+    var m15ptag = dirs.join(m15dir, "m15_payload_tag_case.leno")
+    files.write(m15ptag,
+        "enum Msg { progress(int d, int t); finished(string p) }\nmain() {\n"
+        + "    var m = Msg.progress(7, 8)\n"
+        + "    switch m { case 0 { print(\"tag0\") } case 1 { print(\"tag1\") }"
+        + " default { print(\"d\") } }\n}\n")
+    ce.expect_warning(m15ptag, "载荷 enum 的纯数字 case 要警告（按隐藏 tag 匹配）",
+        "载荷 enum 'Msg' 的 case 写成了纯数字", 4)
+    var m15ptag_ok = dirs.join(m15dir, "m15_payload_pattern_ok.leno")
+    files.write(m15ptag_ok,
+        "enum Msg { progress(int d, int t); finished(string p) }\nmain() {\n"
+        + "    var m = Msg.finished(\"x\")\n"
+        + "    switch m {\n"
+        + "        case Msg.progress(d, t) { print(\"p\") }\n"
+        + "        case Msg.finished(p) { print(\"f:\" + p) }\n"
+        + "        default { print(\"d\") }\n    }\n}\n")
+    ce.expect_ok(m15ptag_ok, "载荷 enum 的成员模式不得误报", "f:x")
+
+    // ---- `is` 的类型检查恒为 false（2026-12-03 压测）----
+    //   `int x is string` / 两个不同 struct 之间 `is`：运行期按类型标签比较 ⇒ 分支永不执行，
+    //   此前零诊断。face / any / 泛型 / 数值族 / 可空收窄一律跳过。
+    var m15isfalse = dirs.join(m15dir, "m15_is_always_false.leno")
+    files.write(m15isfalse,
+        "main() {\n    int x = 1\n"
+        + "    if x is string => s { print(s) } else { print(\"no\") }\n}\n")
+    ce.expect_warning(m15isfalse, "int 值 is string 恒为 false 要警告",
+        "`is` 的类型检查恒为 false：左值静态类型是 'int'，目标类型是 'string'", 3)
+    var m15is_ok = dirs.join(m15dir, "m15_is_narrow_ok.leno")
+    files.write(m15is_ok,
+        "face Named { func name(): string }\n"
+        + "struct Dog impl Named { func name(): string { return \"d\" } }\n"
+        + "func f(any x): string { if x is string => s { return s } return \"no\" }\n"
+        + "main() {\n    Dog d = new Dog()\n    string out = \"\"\n"
+        + "    if d is Named => nm { out = out + nm.name() }\n"
+        + "    int? n = null\n"
+        + "    if n is int => v { out = out + _str(v) } else { out = out + \"null\" }\n"
+        + "    out = out + \":\" + f(\"hi\")\n    print(out)\n}\n")
+    ce.expect_ok(m15is_ok, "face / 可空收窄 / any 的 is 不得误报", "dnull:hi")
+
+    // ---- 跨模块方法**少传必填实参**（2026-12-03 压测）----
+    //   占位符此前不查参数不足（default_count 硬编码 0）⇒ `s.set()`（`set(int v)`）编译全绿，
+    //   运行期形参 v 是 null。现在 required = 参数数 - default_count，带默认值的方法照常可省。
+    files.write(dirs.join(m15dir, "m15_meth_arity_mod.leno"),
+        "export struct S {\n    int x = 0\n"
+        + "    func set(int v) { x = v }\n"
+        + "    func setd(int v = 5) { x = v }\n}\n")
+    var m15methbad = dirs.join(m15dir, "m15_meth_arity_bad.leno")
+    files.write(m15methbad,
+        "import \"m15_meth_arity_mod.leno\" as m\nuse m.S\n"
+        + "main() { S s = new S(); s.set(); print(_str(s.x)) }\n")
+    ce.expect_error(m15methbad, "跨模块方法少传必填实参要报错",
+        "方法 'set' 参数不足: 至少需要 1 个, 实际 0", 3)
+    var m15methok = dirs.join(m15dir, "m15_meth_arity_ok.leno")
+    files.write(m15methok,
+        "import \"m15_meth_arity_mod.leno\" as m\nuse m.S\n"
+        + "main() { S s = new S(); s.setd(); print(_str(s.x)) }\n")
+    ce.expect_ok(m15methok, "跨模块方法省略带默认值的实参不得误报", "5")
+
+    // ---- face 方法**少传实参**（2026-12-03 压测）----
+    //   `f.run()`（run(int x)）编译全绿，运行期缺的参数槽与 self 重叠 ⇒ 把接收者对象
+    //   当返回值（实测得 R{v=0}），静态却标成 int。face 声明不支持默认值 ⇒ 参数个数必须精确。
+    var m15facebad = dirs.join(m15dir, "m15_face_arity_bad.leno")
+    files.write(m15facebad,
+        "face Runner { func run(int x): int }\n"
+        + "struct R impl Runner { int v = 0; func run(int x): int { return x } }\n"
+        + "main() { Runner r = new R(); print(_str(r.run())) }\n")
+    ce.expect_error(m15facebad, "face 方法少传实参要报错",
+        "方法 'run' 参数不足: 至少需要 1 个, 实际 0", 3)
+    var m15faceok = dirs.join(m15dir, "m15_face_arity_ok.leno")
+    files.write(m15faceok,
+        "face Runner { func run(int x): int }\n"
+        + "struct R impl Runner { int v = 0; func run(int x): int { return x + 1 } }\n"
+        + "main() { Runner r = new R(); print(_str(r.run(5))) }\n")
+    ce.expect_ok(m15faceok, "face 方法实参个数匹配时不得误报", "6")
+
+    // ---- 限定名 new m.S() 方法少传必填实参（2026-12-04 压测）----
+    //   上面那组走 `use m.S` ⇒ 注册了占位符，占位符那条会查"不足"；
+    //   但只写 `new m.S()`（不 use）时没人注册占位符，落到"查导入模块符号表"的备用分支，
+    //   那里此前只查"过多"、不查"不足" ⇒ `s.set()` 编译全绿、运行期 v 是 null。
+    files.write(dirs.join(m15dir, "m15_qual_arity_mod.leno"),
+        "export struct Q {\n    int x = 0\n"
+        + "    func set(int v) { x = v }\n"
+        + "    func setd(int v = 5) { x = v }\n}\n")
+    var m15qualbad = dirs.join(m15dir, "m15_qual_arity_bad.leno")
+    files.write(m15qualbad,
+        "import \"m15_qual_arity_mod.leno\" as m\n"
+        + "main() { var s = new m.Q(); s.set(); print(_str(s.x)) }\n")
+    ce.expect_error(m15qualbad, "限定名 new m.Q() 的方法少传必填实参要报错",
+        "方法 'set' 参数不足: 至少需要 1 个, 实际 0", 2)
+    var m15qualok = dirs.join(m15dir, "m15_qual_arity_ok.leno")
+    files.write(m15qualok,
+        "import \"m15_qual_arity_mod.leno\" as m\n"
+        + "main() { var s = new m.Q(); s.setd(); print(_str(s.x)) }\n")
+    ce.expect_ok(m15qualok, "限定名 new m.Q() 省略带默认值实参不得误报", "5")
+
+    // ---- face 返回类型**可空性**不符（2026-12-04 压测）----
+    //   face 声明非空 `int`、实现却返回 `int?` 时此前零诊断（只比 TypeKind，不比 nullable）。
+    //   调用方通过 face 类型当非空用，实现真返回 null 就静默流进去。只拦这一个方向。
+    var m15faceNulBad = dirs.join(m15dir, "m15_face_nullable_bad.leno")
+    files.write(m15faceNulBad,
+        "face Runner { func run(int x): int }\n"
+        + "struct R impl Runner { func run(int x): int? { return x } }\n"
+        + "main() { Runner r = new R(); print(_str(r.run(1))) }\n")
+    ce.expect_error(m15faceNulBad, "face 要求非空返回而实现返回可空要报错",
+        "返回类型与 face 'Runner' 的可空性不匹配", 2)
+    var m15faceNulOk = dirs.join(m15dir, "m15_face_nullable_ok.leno")
+    files.write(m15faceNulOk,
+        "face Runner { func run(int x): int? }\n"
+        + "struct R impl Runner { func run(int x): int { return x + 1 } }\n"
+        + "main() { Runner r = new R(); print(_str(r.run(5))) }\n")
+    ce.expect_ok(m15faceNulOk, "face 可空返回、实现非空不得误报", "6")
+
+    // ---- cstruct 位域显式宽度 0 / 越界（2026-12-04 压测）----
+    //   `:0` 与"非位域"在 field_bit_widths 里都存 0，无法区分 ⇒ `u32 a:0; u32 b:3`
+    //   被静默排成两个 u32 单元（size 变 8，正确应为 4），`:0` 字段还能当普通字段读写。
+    var m15bfzero = dirs.join(m15dir, "m15_bitfield_zero.leno")
+    files.write(m15bfzero, "cstruct B { u32 a : 0; u32 b : 3 }\nmain() { print(_str(B.size())) }\n")
+    ce.expect_error(m15bfzero, "位域宽度写 0 要报错",
+        "位域宽度必须是 1..64 的整数", 1)
+    var m15bfok = dirs.join(m15dir, "m15_bitfield_ok.leno")
+    files.write(m15bfok,
+        "cstruct B { u32 a : 1; u32 b : 2; u32 c : 3 }\n"
+        + "main() { var f = B.malloc(); f.a = 1; f.b = 2; f.c = 5; print(_str(f.a) + _str(f.b) + _str(f.c)); f.free() }\n")
+    ce.expect_ok(m15bfok, "合法位域宽度 1..64 不得误报", "125")
+
+    // ---- impl 声明的 face **类型实参**（2026-12-04 压测）----
+    //   此前 `struct_implements_face` 只比 face **名字** ⇒ `Cmp[string] c = new IntCmp()`
+    //   （`IntCmp impl Cmp[int]`）静默通过，运行期 `c.cmp("x")` 才在 `cmp(int)` 里炸。
+    //   现在语义层把 impl 实参（已 resolve_alias_in_type）登记进旁路表，type.c 的
+    //   struct→face 分支逐位比对；**查不到就放行**（跨模块符号表不存 impl 实参 ⇒ 宁漏不误报）。
+    var fimplBad = dirs.join(m15dir, "m15_fimpl_bad.leno")
+    files.write(fimplBad,
+        "face Cmp[T] { func cmp(T other): int }\n"
+        + "struct IntCmp impl Cmp[int] {\n    func cmp(int other): int { return 0 }\n}\n\n"
+        + "main() {\n    Cmp[string] c = new IntCmp()\n    print(\"R=\" + _str(c.cmp(\"x\")))\n}\n")
+    ce.expect_error(fimplBad, "face 泛型实参不匹配要报（impl Cmp[int] 不能当 Cmp[string]）",
+        "类型实参", 7)
+    var fimplOk = dirs.join(m15dir, "m15_fimpl_ok.leno")
+    files.write(fimplOk,
+        "face Cmp[T] { func cmp(T other): int }\n"
+        + "struct IntCmp impl Cmp[int] {\n    func cmp(int other): int { return 0 }\n}\n\n"
+        + "main() {\n    Cmp[int] c = new IntCmp()\n    print(\"R=\" + _str(c.cmp(5)))\n}\n")
+    ce.expect_ok(fimplOk, "face 泛型实参一致时不得误报", "R=0")
+    // 实参位置的提示也必须说"类型实参不一致"，不能再说"未实现 face"（会让人加重复 impl）
+    var fimplArg = dirs.join(m15dir, "m15_fimpl_arg.leno")
+    files.write(fimplArg,
+        "face Cmp[T] { func cmp(T other): int }\n"
+        + "struct IntCmp impl Cmp[int] {\n    func cmp(int other): int { return 0 }\n}\n"
+        + "struct StrCmp impl Cmp[string] {\n    func cmp(string other): int { return 0 }\n}\n"
+        + "func take(Cmp[int] c): int { return 1 }\n\n"
+        + "main() {\n    print(\"R=\" + _str(take(new StrCmp())))\n}\n")
+    ce.expect_error(fimplArg, "实参位置：face 泛型实参不匹配要报，且提示指向 impl 而不是\"未实现\"",
+        "实现了 face 'Cmp'，但**类型实参**不一致", 11)
+
+    // ---- impl 泛型 face 的**类型实参个数/未定义/签名替换**（2026-12-04 压测）----
+    //   此前 `impl Cmp`（漏实参）、`impl Cmp[int,string]`（多给）、`impl Cmp[Nope]`（未定义）
+    //   全部静默通过；`impl Cmp[int]` 却写 `cmp(string)` 也不查（face 形参是裸 `T`，被跳过）。
+    var fimplFew = dirs.join(m15dir, "m15_fimpl_few.leno")
+    files.write(fimplFew,
+        "face Cmp[T] { func cmp(T o): int }\n"
+        + "struct S impl Cmp { func cmp(int o): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(fimplFew, "impl 泛型 face 漏类型实参要报错",
+        "需要 1 个类型实参", 2)
+    var fimplMany = dirs.join(m15dir, "m15_fimpl_many.leno")
+    files.write(fimplMany,
+        "face Cmp[T] { func cmp(T o): int }\n"
+        + "struct S impl Cmp[int, string] { func cmp(int o): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(fimplMany, "impl 泛型 face 多给类型实参要报错",
+        "需要 1 个类型实参", 2)
+    var fimplUndef = dirs.join(m15dir, "m15_fimpl_undef.leno")
+    files.write(fimplUndef,
+        "face Cmp[T] { func cmp(T o): int }\n"
+        + "struct S impl Cmp[Nope] { func cmp(int o): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(fimplUndef, "impl 泛型 face 的类型实参未定义要报错",
+        "未定义的类型: Nope", 2)
+    var fimplParam = dirs.join(m15dir, "m15_fimpl_param.leno")
+    files.write(fimplParam,
+        "face Cmp[T] { func cmp(T o): int }\n"
+        + "struct S impl Cmp[int] { func cmp(string o): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(fimplParam, "impl 方法形参要按类型实参替换后与 face 比对（T=int ⇒ 不能写 string）",
+        "第 1 个参数类型与 face 'Cmp' 不匹配", 2)
+
+    // ---- Typed Ptr[T] 的下标写要校验元素类型（2026-12-04 压测）----
+    //   此前只查 Array / Dict 下标写，`Ptr[int] p; p[0] = "s"`（或 struct）静默写 0、值丢失；
+    //   `Ptr[f32] p; p[0] = "x"` 静默写 0.0。数字之间仍按 C 隐式转换放行（不误报）。
+    var fptrBad = dirs.join(m15dir, "m15_ptr_bad.leno")
+    files.write(fptrBad,
+        "import ffi\n"
+        + "main() { Ptr[int] p = ffi.malloc(16); p[0] = \"s\"; ffi.free(p) }\n")
+    ce.expect_error(fptrBad, "Ptr[int] 元素写字符串要报错（静默写 0）",
+        "Ptr 元素类型不匹配", 2)
+    var fptrOk = dirs.join(m15dir, "m15_ptr_ok.leno")
+    files.write(fptrOk,
+        "import ffi\n"
+        + "main() { Ptr[f32] p = ffi.malloc(16); p[0] = 1; p[1] = 2.5; print(_str(p[0] + p[1])); ffi.free(p) }\n")
+    ce.expect_ok(fptrOk, "Ptr[f32] 写 int/float 属 C 隐式转换，不得误报", "3.5")
+
+    // ---- 跨模块泛型 face：impl 带类型实参不得被误判"不是泛型"（2026-12-04 回归）----
+    //   `use` 导入的 face 建 ObjFaceDef 时不带 type_param_count（本地记 0）⇒ 直接用它会
+    //   把导入的泛型 face 误判成非泛型，`impl Cmp[int]` 被报"不是泛型，不能带类型实参"。
+    //   修复后改为回查导入模块符号表拿真实泛型个数。
+    files.write(dirs.join(m15dir, "m15_gface_mod.leno"),
+        "export face Cmp[T] { func cmp(T o): int }\n")
+    var m15gfaceOk = dirs.join(m15dir, "m15_gface_ok.leno")
+    files.write(m15gfaceOk,
+        "import \"m15_gface_mod.leno\" as m\n"
+        + "use m.Cmp\n"
+        + "struct S impl Cmp[int] { func cmp(int o): int { return 0 } }\n"
+        + "main() { Cmp[int] c = new S(); print(\"R=\" + _str(c.cmp(5))) }\n")
+    ce.expect_ok(m15gfaceOk, "use 导入的泛型 face 带类型实参 impl 不得误报", "R=0")
+
+    // ---- 泛型 face impl：嵌套泛型实参要逐层一致（2026-12-04 压测）----
+    //   `type_is_compatible` 对 struct 只比名字、返回/参数只比最外层 kind ⇒
+    //   `impl Cmp[Box[int]]` 写 `cmp(Box[string])`、`impl Conv[int]` 返回 `Array[string]`
+    //   都漏检。现在对 Array/Dict 元素、同名泛型 struct 实参用 type_equals 收紧。
+    var m15gfArg = dirs.join(m15dir, "m15_gface_arg.leno")
+    files.write(m15gfArg,
+        "struct Box[T] { T v = null }\n"
+        + "face Cmp[T] { func cmp(T a): int }\n"
+        + "struct S impl Cmp[Box[int]] { func cmp(Box[string] a): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(m15gfArg, "泛型 struct 实参不一致（Box[int] vs Box[string]）要报错",
+        "第 1 个参数类型与 face 'Cmp' 不匹配", 3)
+    var m15gfRet = dirs.join(m15dir, "m15_gface_ret.leno")
+    files.write(m15gfRet,
+        "face Conv[T] { func f(T x): Array[T] }\n"
+        + "struct S impl Conv[int] { func f(int x): Array[string] { return [\"a\"] } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(m15gfRet, "face 返回 Array[T] 而 impl 返回 Array[string] 要报错",
+        "返回类型与 face 'Conv' 不匹配", 2)
+
+    // ---- 泛型字段的具体默认值：只能 null / 空容器（2026-12-04 压测）----
+    //   `struct Box[T] { T v = 0 }`：定义处的兼容检查走 type_is_compatible(T, int)，
+    //   TYPE_GENERIC_PARAM 什么都收 ⇒ 零诊断；`new Box[string]()` 后字段里装 int 0，
+    //   `string s = b.v` 静态通过（实测打出 "0" ✗ 静默错值）。
+    var m15gdf = dirs.join(m15dir, "m15_gdefault.leno")
+    files.write(m15gdf,
+        "struct Box[T] {\n    T v = 0\n}\nmain() { print(\"x\") }\n")
+    ce.expect_error(m15gdf, "泛型字段 T 带具体默认值要报错（实例化成别的类型会静默错值）",
+        "默认值却是具体类型 'int'", 2)
+    var m15gdfArr = dirs.join(m15dir, "m15_gdefault_arr.leno")
+    files.write(m15gdfArr,
+        "struct Bag[T] {\n    Array[T] items = [1, 2]\n}\nmain() { print(\"x\") }\n")
+    ce.expect_error(m15gdfArr, "泛型字段 Array[T] 带具体元素默认值要报错",
+        "默认值却是具体类型 'Array[int]'", 2)
+    var m15gdfOk = dirs.join(m15dir, "m15_gdefault_ok.leno")
+    files.write(m15gdfOk,
+        "struct Box[T] {\n    T v = null\n    Array[T] items = []\n}\n"
+        + "main() { Box[int] b = new Box[int](v = 3); print(_str(b.v) + \":\" + _str(b.items.len())) }\n")
+    ce.expect_ok(m15gdfOk, "泛型字段的 null / 空容器默认值属合法写法，不得误报", "3:0")
+
+    // ---- 跨模块泛型函数：**未写**显式类型实参时也要推断并代入返回类型（2026-12-04 压测）----
+    //   此前推断结果只用于约束校验、随后释放 ⇒ 返回类型停在 `Wrap[T]`（泛型形参什么都收）⇒
+    //   `Wrap[string] w = m.wrap(1)` 编译全绿、运行期字段里装 int（静默错值）。
+    //   同文件调用一直有这段推断（visit_expr.inc），跨模块这条补齐。
+    files.write(dirs.join(m15dir, "m15_gwrap_mod.leno"),
+        "export struct Wrap[T] { T v }\n"
+        + "export func wrap[T](T v): Wrap[T] { return new Wrap[T](v = v) }\n")
+    var m15gwrapBad = dirs.join(m15dir, "m15_gwrap_bad.leno")
+    files.write(m15gwrapBad,
+        "import \"m15_gwrap_mod.leno\" as m\n"
+        + "use m.Wrap\n"
+        + "main() {\n    Wrap[string] w = m.wrap(1)\n    print(_str(w.v))\n}\n")
+    ce.expect_error(m15gwrapBad, "跨模块泛型函数推断出的返回类型要参与赋值检查（Wrap[string] = wrap(1)）",
+        "变量 'w' 声明类型与初始化值类型不匹配", 4)
+    var m15gwrapOk = dirs.join(m15dir, "m15_gwrap_ok.leno")
+    files.write(m15gwrapOk,
+        "import \"m15_gwrap_mod.leno\" as m\n"
+        + "main() {\n    var w = m.wrap(1)\n    int n = w.v\n    print(_str(n))\n}\n")
+    ce.expect_ok(m15gwrapOk, "跨模块泛型函数按实参推断后，字段按 int 用不得误报", "1")
+    var m15gwrapEx = dirs.join(m15dir, "m15_gwrap_ex.leno")
+    files.write(m15gwrapEx,
+        "import \"m15_gwrap_mod.leno\" as m\n"
+        + "use m.Wrap\n"
+        + "main() {\n    Wrap[int] w = m.wrap[int](1)\n    print(_str(w.v))\n}\n")
+    ce.expect_ok(m15gwrapEx, "显式写 [int] 的跨模块泛型调用保持正常", "1")
+
+    // ---- 方法自己的类型形参约束：同文件 / 跨模块调用点都要校验（2026-12-04 压测）----
+    //   此前只推断返回类型、**不校验约束** ⇒ `s.id(123)`（`func id[U: Named](U x)`）
+    //   编译通过，运行期才炸「类型 object 上不存在方法 name」。函数侧 v57 已修。
+    var m15mtSame = dirs.join(m15dir, "m15_mcon_same.leno")
+    files.write(m15mtSame,
+        "face Named { func name(): string }\n"
+        + "struct Dog impl Named { func name(): string { return \"dog\" } }\n"
+        + "struct S {\n"
+        + "    func id[U: Named](U x): string { return x.name() }\n"
+        + "}\n"
+        + "main() {\n"
+        + "    S s = new S()\n"
+        + "    print(s.id(123))\n"
+        + "}\n")
+    ce.expect_error(m15mtSame, "同文件方法级泛型约束：s.id(123) 要报错",
+        "不满足约束 'Named'", 8)
+    files.write(dirs.join(m15dir, "m15_mcon_mod.leno"),
+        "export face Named { func name(): string }\n"
+        + "export struct Dog impl Named { func name(): string { return \"dog\" } }\n"
+        + "export struct S {\n"
+        + "    func id[U: Named](U x): string { return x.name() }\n"
+        + "}\n")
+    var m15mtX = dirs.join(m15dir, "m15_mcon_xmod.leno")
+    files.write(m15mtX,
+        "import \"m15_mcon_mod.leno\" as m\n"
+        + "use m.S\n"
+        + "main() {\n"
+        + "    S s = new S()\n"
+        + "    print(s.id(123))\n"
+        + "}\n")
+    ce.expect_error(m15mtX, "跨模块方法级泛型约束：s.id(123) 要报错",
+        "不满足约束 'Named'", 5)
+    var m15mtOk = dirs.join(m15dir, "m15_mcon_ok.leno")
+    files.write(m15mtOk,
+        "import \"m15_mcon_mod.leno\" as m\n"
+        + "use m.(S, Dog)\n"
+        + "main() {\n"
+        + "    S s = new S()\n"
+        + "    print(s.id(new Dog()))\n"
+        + "}\n")
+    ce.expect_ok(m15mtOk, "满足约束的泛型方法调用不得误报", "dog")
+
+    // ---- jsons.fill 要按**实例的类型实参**转换泛型字段（2026-12-04 压测）----
+    //   运行期字段表只记 TYPE_GENERIC_PARAM；此前 fill 当"未记录 ⇒ 原样"⇒
+    //   `Box[int]` 的 `T v` 被填进 string（静态类型却说 int，静默错值）。
+    var m15gfill = dirs.join(m15dir, "m15_gfill.leno")
+    files.write(m15gfill,
+        "import jsons\n"
+        + "struct Box[T] { T v = null }\n"
+        + "struct Bag[T] { Array[T] xs = [] }\n"
+        + "main() {\n"
+        + "    Box[int] b = new Box[int]()\n"
+        + "    jsons.fill(b, \"{\\\"v\\\":\\\"abc\\\"}\")\n"
+        + "    string out = _str(b.v) + \"|\"\n"
+        + "    jsons.fill(b, \"{\\\"v\\\":\\\"42\\\"}\")\n"
+        + "    out = out + _str(b.v) + \"|\"\n"
+        + "    Bag[int] g = new Bag[int]()\n"
+        + "    jsons.fill(g, \"{\\\"xs\\\":[\\\"1\\\",\\\"2\\\",3]}\")\n"
+        + "    out = out + _str(g.xs[0] + g.xs[1] + g.xs[2])\n"
+        + "    print(out)\n"
+        + "}\n")
+    ce.expect_ok(m15gfill, "泛型字段的 fill 要按实参转换（坏值保留默认、字符串数字转 int、Array[T] 逐元素）",
+        "null|42|6")
+
+    // ---- 泛型形参的具体值：默认值报错；函数体里的 return / 字段写用警告（2026-12-04 压测）----
+    //   `func f[T](T x = 0)` 实例化成 string 后形参真装 int 0；`return 0` / `self.v = 0`
+    //   同理。默认值是"对所有实例化都成立"的契约 ⇒ 错误；函数体无法在定义处判错 ⇒ 警告。
+    var m15gdft = dirs.join(m15dir, "m15_gdefault_param.leno")
+    files.write(m15gdft, "func z[T](T x = 0): T { return x }\nmain() { print(\"x\") }\n")
+    ce.expect_error(m15gdft, "泛型形参的具体默认值要报错", "默认值却是具体类型 'int'", 1)
+    var m15ggret = dirs.join(m15dir, "m15_gret.leno")
+    files.write(m15ggret, "func f[T](T x): T { return 0 }\nmain() { string s = f(\"a\"); print(s) }\n")
+    ce.expect_warning(m15ggret, "泛型函数体 return 具体值 ⇒ 警告",
+        "具体值流入类型形参", 1)
+    var m15ggw = dirs.join(m15dir, "m15_gwrite.leno")
+    files.write(m15ggw,
+        "struct Box[T] {\n    T v = null\n    func Box() { self.v = 0 }\n}\n"
+        + "main() { Box[int] b = new Box[int](); print(_str(b.v)) }\n")
+    ce.expect_warning(m15ggw, "泛型字段写入具体值 ⇒ 警告", "具体值流入类型形参", 3)
+    var m15ggcst = dirs.join(m15dir, "m15_gconstraint_ok.leno")
+    files.write(m15ggcst,
+        "func z[T: int](T x = 0): T { return 0 }\n"
+        + "main() { int n = z[int](5); print(_str(n)) }\n")
+    var outggcst = ce.expect_ok(m15ggcst, "约束为具体内建类型 [T: int] 时默认 0 / return 0 不得误报", "0")
+    ce.expect_no_warning(outggcst, "约束匹配时不应出现「具体值流入类型形参」", "具体值流入类型形参")
+
+    // ---- 表达式接收者的字典值写入也要查（2026-12-04 压测）----
+    //   `a[0]["k"] = "x"`（a 是 `Array[Dict[string,int]]`）此前只有"接收者是裸变量"
+    //   那条会查值类型，表达式接收者整类跳过 ⇒ string 静默写进 Dict[string,int]。
+    var m15dictw = dirs.join(m15dir, "m15_dict_elem_write.leno")
+    files.write(m15dictw,
+        "main() {\n    Array[Dict[string, int]] a = [{\"k\": 1}]\n"
+        + "    a[0][\"k\"] = \"x\"\n    print(_str(a[0][\"k\"]))\n}\n")
+    ce.expect_error(m15dictw, "数组元素上的字典值写入要查类型", "字典值类型不匹配", 3)
+    var m15dictwOk = dirs.join(m15dir, "m15_dict_elem_write_ok.leno")
+    files.write(m15dictwOk,
+        "main() {\n    Array[Dict[string, int]] a = [{\"k\": 1}]\n"
+        + "    a[0][\"k\"] = 2\n"
+        + "    Dict[string, Dict[string, int]] dd = {\"o\": {\"k\": 1}}\n"
+        + "    dd[\"o\"][\"k\"] = 3\n"
+        + "    Dict[string, float] f = {\"a\": 1.0}\n"
+        + "    f[\"a\"] = 2\n"
+        + "    print(_str(a[0][\"k\"] + dd[\"o\"][\"k\"] + _int(f[\"a\"])))\n}\n")
+    ce.expect_ok(m15dictwOk, "合法的表达式接收者字典写（int→float）不得误报", "7")
+
+    // ---- `_freeze` 要递归检查字段/元素里的不可冻结类型（2026-12-04 压测）----
+    //   文档承诺"含 Ptr / cstruct / File / Channel / Atomic / 闭包的数据编译期就拒"，
+    //   但原实现只看顶层 ⇒ `struct H { Ptr[u8] p }` 上 `_freeze(h)` 静默通过
+    //   （冻结图里仍有一块可写原生内存）。
+    var m15fz = dirs.join(m15dir, "m15_freeze_ptr_field.leno")
+    files.write(m15fz,
+        "struct H { Ptr[u8] p = null }\n"
+        + "main() {\n    H h = new H()\n    Frozen[H] f = _freeze(h)\n    print(\"x\")\n}\n")
+    ce.expect_error(m15fz, "含 Ptr 字段的 struct 不能冻结", "包含不可冻结的 Ptr", 4)
+    var m15fzOk = dirs.join(m15dir, "m15_freeze_pure_ok.leno")
+    files.write(m15fzOk,
+        "struct Song { string name = \"a\"; int dur = 0 }\n"
+        + "main() {\n    Song s = new Song()\n    Frozen[Song] f = _freeze(s)\n"
+        + "    print(f.name)\n}\n")
+    ce.expect_ok(m15fzOk, "纯数据 struct 冻结不得误报", "a")
+
+    // ---- 字典遍历的第一个变量要按 Dict 的**键类型**推断（2026-12-04 压测）----
+    //   此前硬编码 string ⇒ `Dict[int,string]` 上 `for d to k` 的 k 静态类型是 string，
+    //   运行期却是 int：`int n = k` 被误报，`string s = k` 编译通过而 s 里装着 int。
+    var m15iter = dirs.join(m15dir, "m15_dict_iter_key.leno")
+    files.write(m15iter,
+        "main() {\n    Dict[int, string] d = {1: \"a\"}\n"
+        + "    for d to k {\n        string s = k\n        print(s)\n    }\n}\n")
+    ce.expect_error(m15iter, "int 键字典遍历变量是 int，赋给 string 要报错", "变量 's' 声明类型与初始化值类型不匹配", 4)
+    var m15iterOk = dirs.join(m15dir, "m15_dict_iter_key_ok.leno")
+    files.write(m15iterOk,
+        "main() {\n    Dict[int, string] d = {1: \"a\"}\n"
+        + "    for d to k, v {\n        int n = k\n        string s = v\n"
+        + "        print(_str(n) + s)\n    }\n}\n")
+    // 期待输出「1a」：若 k 仍被当成 string，`int n = k` 会先报错
+    ce.expect_ok(m15iterOk, "int 键字典双变量遍历：k 是 int、v 是 string", "1a")
+
+    // ---- 反方向：泛型值（T）流入具体类型（2026-12-04 压测）----
+    //   `func f[T](T x) { string s = x }` 在 `f(1)` 下 s 里真的是 int；
+    //   `func name(): string { return self.v }`（v 是 T）在 `Box[int]` 上返回 int。
+    //   T 到调用点才知道 ⇒ 定义处用警告点名（约束匹配不报）。
+    var m15g2c = dirs.join(m15dir, "m15_generic_to_concrete.leno")
+    files.write(m15g2c,
+        "func f[T](T x) {\n    string s = x\n    print(s)\n}\nmain() { f(1) }\n")
+    ce.expect_warning(m15g2c, "泛型值流入具体局部量 ⇒ 警告", "泛型值流入具体类型", 2)
+    var m15g2r = dirs.join(m15dir, "m15_generic_to_concrete_ret.leno")
+    files.write(m15g2r,
+        "struct Box[T] {\n    T v = null\n    func name(): string { return self.v }\n}\n"
+        + "main() { Box[int] b = new Box[int](v = 3); print(b.name()) }\n")
+    ce.expect_warning(m15g2r, "泛型值从具体返回类型返回 ⇒ 警告", "泛型值流入具体类型", 3)
+    var m15g2ok = dirs.join(m15dir, "m15_generic_to_concrete_ok.leno")
+    files.write(m15g2ok,
+        "func z[T: int](T x): int {\n    int n = x\n    return n\n}\n"
+        + "main() { print(_str(z[int](5))) }\n")
+    var outg2ok = ce.expect_ok(m15g2ok, "约束 [T: int] 时 T 流入 int 不得误报", "5")
+    ce.expect_no_warning(outg2ok, "约束匹配时不应出现「泛型值流入具体类型」", "泛型值流入具体类型")
+
+    // ---- 实参位置也要查：T 传进具体形参（2026-12-04 压测）----
+    //   `func f[T](T x) { take(x) }`（take(int)）在 `f("a")` 下真的把 string 交给 int 形参；
+    //   方法调用同理。变量/字段/return 已覆盖，实参这条此前仍空。
+    var m15garg = dirs.join(m15dir, "m15_generic_arg.leno")
+    files.write(m15garg,
+        "func take(int n) { print(_str(n)) }\nfunc f[T](T x) { take(x) }\n"
+        + "main() { f(\"a\") }\n")
+    ce.expect_warning(m15garg, "泛型值传进具体形参（函数）⇒ 警告", "泛型值流入具体类型", 2)
+    var m15gargM = dirs.join(m15dir, "m15_generic_arg_method.leno")
+    files.write(m15gargM,
+        "struct S { func take(int n) { print(_str(n)) } }\n"
+        + "func f[T](S s, T x) { s.take(x) }\n"
+        + "main() { f(new S(), \"a\") }\n")
+    ce.expect_warning(m15gargM, "泛型值传进具体形参（方法）⇒ 警告", "泛型值流入具体类型", 2)
+
+    // ---- 实参位置：**跨模块**方法 / 函数（2026-12-04 压测）----
+    //   同文件的函数/方法实参早已告警（上面两条），但跨模块两条路（占位符 / 符号表）
+    //   此前都只查"类型不匹配"、不查"泛型值流入具体类型" ⇒ `func f[T](T x) { s.setVal(x) }`
+    //   实例化成 string 时静默把 string 交给 int 形参。
+    var m15gx = dirs.join(m15dir, "m15_generic_arg_xmod")
+    dirs.delete(m15gx)
+    dirs.mkdir_p(m15gx)
+    files.write(dirs.join(m15gx, "gmod.leno"),
+        "export struct Sink {\n    int n = 0\n    func setVal(int x) { self.n = x }\n}\n\n"
+        + "export func takeInt(int x): int { return x }\n")
+    var m15gxm = dirs.join(m15gx, "main_method.leno")
+    files.write(m15gxm,
+        "import \"gmod.leno\" as g\nuse g.Sink\n\n"
+        + "func f[T](T x) {\n    Sink s = new Sink()\n    s.setVal(x)\n"
+        + "    print(_str(s.n))\n}\n\nmain() { f[string](\"hi\") }\n")
+    ce.expect_warning(m15gxm, "泛型值传进具体形参（跨模块方法）⇒ 警告", "泛型值流入具体类型", 6)
+    var m15gxf = dirs.join(m15gx, "main_func.leno")
+    files.write(m15gxf,
+        "import \"gmod.leno\" as g\n\n"
+        + "func f[T](T x) {\n    print(_str(g.takeInt(x)))\n}\n\nmain() { f[string](\"hi\") }\n")
+    ce.expect_warning(m15gxf, "泛型值传进具体形参（跨模块函数）⇒ 警告", "泛型值流入具体类型", 4)
+
+    // ---- 跨模块泛型函数**未写显式 `[T]`** 时的推断冲突（2026-12-04 压测）----
+    //   `m.pick([1,2], "x")`：T 从第一个实参推成 int、从第二个推成 string ⇒ 没有哪个 T
+    //   同时满足。此前返回类型按第一个绑定（int），运行期却可能真的返回 string
+    //   （`int n = r` 编译通过、n 里装着 string）。现在推断出确定矛盾就编译报错。
+    files.write(dirs.join(m15gx, "gpick.leno"),
+        "export func pick[T](Array[T] a, T b): T {\n"
+        + "    if a.len() > 0 { return a[0] }\n    return b\n}\n")
+    var m15conf = dirs.join(m15gx, "main_conflict.leno")
+    files.write(m15conf,
+        "import \"gpick.leno\" as g\n\n"
+        + "main() {\n    print(_str(g.pick([1, 2], \"x\")))\n}\n")
+    ce.expect_error(m15conf, "泛型推断出互不兼容的类型要报错",
+        "从实参推断出互不兼容的类型", 4)
+    var m15confOk = dirs.join(m15gx, "main_conflict_ok.leno")
+    files.write(m15confOk,
+        "import \"gpick.leno\" as g\n\n"
+        + "main() {\n    print(_str(g.pick([1, 2], 3)))\n}\n")
+    ce.expect_ok(m15confOk, "同一 T 的实参类型一致时不得误报", "1")
+
+    // ---- 同款但类型形参是**方法自己的**（2026-12-04 压测）----
+    //   同文件 / 跨模块（use、限定名、链式）四条路径此前都把未写的类型实参填成 any，
+    //   检查整类跳过 ⇒ `u.merge(1, "x")` 静默编过。
+    var m15meth = dirs.join(m15gx, "method_conflict.leno")
+    files.write(m15meth,
+        "struct Util {\n    func merge[T](T a, T b): int { return 0 }\n}\n\n"
+        + "main() {\n    var u = new Util()\n    print(_str(u.merge(1, \"x\")))\n}\n")
+    ce.expect_error(m15meth, "同文件方法级泛型推断冲突要报错",
+        "从实参推断出互不兼容的类型", 7)
+    files.write(dirs.join(m15gx, "gmeth.leno"),
+        "export struct UtilM {\n    func merge[T](T a, T b): int { return 0 }\n}\n")
+    var m15methX = dirs.join(m15gx, "method_conflict_x.leno")
+    files.write(m15methX,
+        "import \"gmeth.leno\" as g\nuse g.UtilM\n\n"
+        + "main() {\n    UtilM u = new UtilM()\n    print(_str(u.merge(1, \"x\")))\n}\n")
+    ce.expect_error(m15methX, "跨模块方法级泛型推断冲突要报错",
+        "从实参推断出互不兼容的类型", 6)
+    var m15methOk = dirs.join(m15gx, "method_conflict_ok.leno")
+    files.write(m15methOk,
+        "struct UtilC {\n    func merge[T](T a, T b): int { return a }\n}\n\n"
+        + "main() {\n    var u = new UtilC()\n    print(_str(u.merge(2, 3)))\n}\n")
+    ce.expect_ok(m15methOk, "方法级泛型实参类型一致时不得误报", "2")
+
+    // ---- export func 的显式类型实参也要代入（2026-12-04 压测）----
+    //   `export func` 的符号在预扫描里是 SYM_MODULE，而同文件调用检查只认
+    //   SYM_GLOBAL_FUNC / SYM_LOCAL ⇒ 整段跳过：`ident[int]("s")` 不报形参不符，
+    //   返回静态类型也停在 `T`（连带标准库 LenoResult 的 `return err[int](…)` 多出假警告）。
+    var mexp = dirs.join(work, "export_generic_args.leno")
+    files.write(mexp,
+        "export func ident[T](T x): T { return x }\n\n"
+        + "main() {\n    int n = ident[int](\"s\")\n    print(_str(n))\n}\n")
+    ce.expect_error(mexp, "export func 的显式类型实参要代入形参检查",
+        "ident 第 1 个参数类型不匹配: 期望 int, 实际 string", 4)
+    var mexpOk = dirs.join(work, "export_generic_args_ok.leno")
+    files.write(mexpOk,
+        "export func ident[T](T x): T { return x }\n\n"
+        + "main() {\n    int n = ident[int](5)\n    print(_str(n))\n}\n")
+    ce.expect_ok(mexpOk, "export func 泛型实参一致时不得误报", "5")
+
+    // ---- 泛型 struct 的"同形返回"不得误报（`return err[T](…)`，2026-12-04 压测）----
+    //   历史遗留形态 `TYPE_STRUCT("T")` 不是 TYPE_GENERIC_PARAM，判据此前把它当具体类型
+    //   ⇒ 标准库 LenoResult 里 4 处正常返回被报「具体值流入类型形参」。
+    var mself = dirs.join(work, "generic_same_shape_ret.leno")
+    files.write(mself,
+        "struct R[T] { T v = null }\n"
+        + "func err2[T](int c): R[T] {\n    R[T] r = new R[T]()\n    return r\n}\n"
+        + "func errText2[T](string m): R[T] {\n    return err2[T](1)\n}\n\n"
+        + "main() {\n    var r = errText2[string](\"x\")\n    print(\"done\")\n}\n")
+    var outself = ce.expect_ok(mself, "泛型同形返回（err[T] ⇒ R[T]）不得误报", "done")
+    ce.expect_no_warning(outself, "同形返回不应出现「具体值流入类型形参」",
+        "具体值流入类型形参")
+
+    print("test_diag_error_batteries passed（192 例）")
+}

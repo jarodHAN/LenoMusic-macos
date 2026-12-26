@@ -1,0 +1,44 @@
+// 测试: str8 返回类型用于 curl_easy_escape
+// 验证 str8 返回的 Leno 字符串是否正确
+import ffi
+
+clib curl {
+    Ptr[u8] curl_easy_init()
+    void    curl_easy_cleanup(Ptr[u8] handle)
+    str8    curl_easy_escape(Ptr[u8] handle, str8 url, i32 length)
+    void    curl_free(Ptr[u8] p)
+}
+
+main() {
+    // 随仓库提供的 libcurl 是 Windows 的 x64 DLL，POSIX 上没有这个文件；
+    //   而 `ffi.load` 找不到库时是**响亮失败**（exit != 0），不会返回 null ⇒ 必须在加载前按平台跳过，
+    //   否则下面那句 `l == null` 的兜底永远轮不到 ✗
+    //   路径：2026-11-19 起库文件按平台分目录（lib/win/），且要从**仓库根**跑。
+    if _os() != "windows" {
+        print("非 Windows 平台：无 libcurl-x64.dll，SKIP")
+        return
+    }
+    curl l = ffi.load("build/leno_module/LenoWeb/lib/win/libcurl-x64.dll")
+    if l == null {
+        print("libcurl not loaded, SKIP")
+        return
+    }
+
+    Ptr[u8] handle = l.curl_easy_init()
+    if handle == null {
+        print("curl_easy_init failed")
+        return
+    }
+
+    // 直接用 clib 声明的 str8 返回类型
+    string escaped = l.curl_easy_escape(handle, "hello world", 0)
+    print("escaped: " + escaped)
+    if escaped == "hello%20world" {
+        print("PASS: str8 return from curl_easy_escape")
+    } else {
+        print("FAIL: expected 'hello%20world', got '" + escaped + "'")
+    }
+
+    l.curl_easy_cleanup(handle)
+    print("test_str8_curl passed")
+}

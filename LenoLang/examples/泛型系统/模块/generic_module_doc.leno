@@ -1,0 +1,16 @@
+// 测试模块导入泛型 struct 的方法调用
+export struct Box[T] {
+    T value
+
+    func get1(): T {
+        return self.value
+    }
+
+    func double(): T {
+        return self.add(self.value)
+    }
+
+    func add(T v): T {
+        return self.value + v   // ← 故意触发 [ 泛型无约束 ] 警告 ✓（本文件是教学/边界用例，不是漏改 ✓）
+    }
+}

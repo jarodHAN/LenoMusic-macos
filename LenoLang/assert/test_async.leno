@@ -1,0 +1,198 @@
+// 异步 async/await + Future 类型测试
+import io
+import asyncs
+
+// 测试1: 基本 async/await
+async func greet(string name): string {
+    await asyncs.sleep(50)
+    return $"Hello {name}"
+}
+
+// 测试2: async 函数返回 Future 类型
+async func compute(int x): int {
+    await asyncs.sleep(30)
+    return x * x
+}
+
+// 测试3: 多个协程并发
+async func concurrent_task(string label, int ms): string {
+    await asyncs.sleep(ms)
+    return $"{label} done"
+}
+
+// 测试4: async 异常捕获
+async func risky(int x): int {
+    await asyncs.sleep(10)
+    if x < 0 {
+        throw "negative"
+    }
+    return x
+}
+
+// 测试5: yield 交替执行
+async func ping(int count) {
+    for count to i {
+        io.print($"ping {i}")
+        await asyncs.yield()
+    }
+}
+
+async func pong(int count) {
+    for count to i {
+        io.print($"pong {i}")
+        await asyncs.yield()
+    }
+}
+
+// 测试7: async struct 方法 —— 方法体内有 await ⇒ 调用必须**建协程**，不能同步执行
+//   （同步执行时方法体里 `vm.current_coroutine` 为 NULL，第一句 await 就报
+//    「async.sleep 只能在 async 函数中调用」，examples/async await/struct 方法 + async.leno 即此）
+struct AsyncWorker {
+    int base = 0
+
+    async func work(int add): int {
+        await asyncs.sleep(10)
+        return base + add
+    }
+}
+
+// 测试8: 同名局部函数不得污染**其它函数**里的 async 判定
+//   ★ 源码顺序是场景的一部分：call_global_shadowed 的函数体比下面那个同名局部函数
+//     先被语义分析（语义是单遍、按源码顺序），所以"捕获时点"看到的是顶层 async 定义；
+//     codegen 在整个语义遍之后才查 func_table，那时条目已被同名局部函数覆盖 ——
+//     只信 func_table 就会把这里的 await 编成**同步 CALL**（返回值串成内层的，
+//     实测 examples/async await/test_edge_async.leno：期望 triple_outer_inner_result，
+//     实得 triple_inner_result）。
+async func shadowed_target(): string {
+    await asyncs.sleep(5)
+    return "global"
+}
+
+async func call_global_shadowed(): string {
+    return await shadowed_target()
+}
+
+async func has_local_same_name(): string {
+    func shadowed_target(): string {
+        return "local"
+    }
+    return shadowed_target()
+}
+
+// 测试9: async 函数**经一等值调用** —— 编译器静态判不出 async，必须由 VM 按
+//   函数对象上的 is_async 标记"调用即建协程、返回 Future"兜底。漏了这层兜底就会
+//   把函数体**同步执行**：返回值不是 Future（拿到裸值），体里有 await 时更会把当前
+//   协程的帧搞乱 ⇒ 整段**静默无输出**（exit=0、一行都不打）—— 这是本仓库修过的 C4。
+async func ind_work(int n): int {
+    await asyncs.sleep(5)
+    return n * 2
+}
+
+// 测试10 用：一个很快成功、一个很快失败的协程
+async func timeout_ok(): int { return 11 }
+async func timeout_boom(): int { throw "qb" }
+
+// 注：这里**不能**写 `: int` 返回类型 —— `await cb(7)` 的类型推断目前给的是
+// func()（C5，两边都有），标了会被类型检查挡下来。运行期行为是对的。
+async func ind_call(func cb) {
+    return await cb(7)
+}
+
+// 综合测试入口（async 函数中才能用 await）
+async func run_tests() {
+    // === 测试1: 基本 async/await ===
+    var g = await greet("World")
+    assert_eq(g, "Hello World")
+    io.print("[PASS] 测试1: 基本 async/await")
+
+    // === 测试2: Future 类型注解 ===
+    Future f = compute(7)
+    await f
+    var result = asyncs.all([f])
+    assert_eq(result[0], 49)
+    io.print("[PASS] 测试2: Future 类型注解 + compute(7)=49")
+
+    // === 测试3: 并发执行 ===
+    var f1 = concurrent_task("A", 30)
+    var f2 = concurrent_task("B", 10)
+    var f3 = concurrent_task("C", 50)
+    await f1
+    await f2
+    await f3
+    var results = asyncs.all([f1, f2, f3])
+    assert_eq(results[0], "A done")
+    assert_eq(results[1], "B done")
+    assert_eq(results[2], "C done")
+    io.print("[PASS] 测试3: 并发执行")
+
+    // === 测试4: async 异常捕获 ===
+    try {
+        var r = await risky(-1)
+        io.print("不应到达")
+    } catch e {
+        assert_eq(e.msg, "negative")
+        io.print("[PASS] 测试4: async 异常捕获")
+    }
+
+    // === 测试5: timeout 超时 ===
+    async func slow(): string {
+        await asyncs.sleep(5000)
+        return "never"
+    }
+    var tr = await asyncs.timeout(slow(), 50)
+    assert_eq(tr, null)
+    io.print("[PASS] 测试5: timeout 超时返回 null")
+
+    // === 测试7: async struct 方法 ===
+    var w = new AsyncWorker()
+    w.base = 40
+    var wr = await w.work(2)
+    assert_eq(wr, 42)
+    io.print("[PASS] 测试7: async struct 方法")
+
+    // === 测试8: 同名局部函数不污染其它函数里的 async 判定 ===
+    assert_eq(await call_global_shadowed(), "global")
+    assert_eq(await has_local_same_name(), "local")
+    io.print("[PASS] 测试8: 同名局部函数不影响 async 判定")
+
+    // === 测试9: async 函数经一等值调用（经变量 / 当参数传）===
+    var af = ind_work
+    assert_eq(await af(3), 6)              // 6 而不是裸值或静默
+    assert_eq(type(af(9)), "object")       // 不 await 时拿到的也必须是 Future
+    assert_eq(await ind_call(ind_work), 14)
+    io.print("[PASS] 测试9: async 函数经一等值调用")
+
+    // === 测试10: asyncs.timeout 对**已完成** Future 也必须返回 Future（2026-12-05 压测）===
+    //   修前：已完成分支返回 `target->result`（裸值），而函数声明返回 Future ⇒
+    //     `await asyncs.timeout(已完成的 f, 1000)` 收到 int/null，报「await 只能等待 Future 对象」；
+    //     失败的 Future 更糟：真正的错误被这条误报盖掉。
+    //   任务**很快结束**时必现（时序竞态：跑得快的机器更容易踩）。
+    var q_ok = timeout_ok()
+    var q_boom = timeout_boom()
+    await asyncs.sleep(5)                          // 让两个都先完成
+    assert_eq(await asyncs.timeout(q_ok, 1000), 11, "已完成成功的 Future 仍能 await 出值")
+    var boom_msg = ""
+    try {
+        var _z = await asyncs.timeout(q_boom, 1000)
+    } catch eT {
+        boom_msg = _str(eT)
+    }
+    assert_eq(boom_msg, "qb", "已完成失败的 Future 应 rethrow 原错误（不是 await 类型误报）")
+    io.print("[PASS] 测试10: timeout 对已完成 Future 仍可用")
+}
+
+main() {
+    io.print("=== async 测试开始 ===")
+
+    // 测试1-4: 综合测试
+    run_tests()
+    asyncs.run()
+
+    // 测试5: yield 交替
+    ping(2)
+    pong(2)
+    asyncs.run()
+    io.print("[PASS] 测试6: yield 交替执行")
+
+    io.print("=== test_async all passed ===")
+}

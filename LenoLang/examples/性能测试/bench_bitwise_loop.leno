@@ -1,0 +1,27 @@
+// test.len — 对齐 Java 的位运算跑分测试
+// 运行: leno test.len 或 leno test.len
+
+import times
+
+main() {
+    // Java 版是从 args 传入，这里为方便直接给固定初始值
+    var inp = 12345
+    // 2 亿次（原先 20 亿）：与 bench_bitwise_loop.lua 严格同口径对表 ——
+    //   `for 0 : N to i` 的 `:` 是**闭区间**，所以实际是 N+1 轮，
+    //   而 Lua 的 `for i = 0, N` 同样是闭区间 ⇒ 两边轮数一致。
+    var iterations = 200000000  // 2亿次
+
+    var start = times.ms()  // 开始计时
+
+    for 0 : iterations to i {
+        inp = inp >> 8
+        inp = inp & 7
+        inp = 1125 ^ inp
+        inp = inp & 1135
+        inp = inp + 77
+    }
+
+    var end = times.ms()  // 结束计时
+    print("结果: " + inp)
+    print("耗时: " + (end - start) + " ms")
+}

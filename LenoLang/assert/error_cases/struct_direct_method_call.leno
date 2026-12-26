@@ -1,0 +1,15 @@
+struct Point
+{
+    int x = 0
+    int y = 0
+    func test()
+    {
+        print(x)
+    }
+}
+
+main()
+{
+    Point p1 = new Point(x=10, y=20)
+    Point_test(p1)
+}

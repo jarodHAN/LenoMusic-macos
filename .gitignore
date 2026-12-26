@@ -1,0 +1,28 @@
+.DS_Store
+.lenocache/
+lenolang-e2f2571.tar.gz
+
+# 上游嵌套仓库的 git 元数据（本项目以平铺目录整体上传）
+LenoLang/.git/
+LenoMusic/.git/
+
+# 编译器/VM 二进制
+LenoLang/build/leno
+LenoLang/build/leno_vm
+LenoLang/build/*.o
+
+# 模块预编译平台库（.dll/.so/.dylib 二进制，非源码）
+LenoLang/build/leno_module/*/lib/android/
+LenoLang/build/leno_module/*/lib/linux/
+LenoLang/build/leno_module/*/lib/mac/
+LenoLang/build/leno_module/*/lib/win/
+
+# native-src 编译产物
+native-src/**/build-mac/
+native-src/**/*.dylib
+native-src/**/*.o
+
+# 中间打包产物（最终交付物在顶层 dist/）
+LenoMusic/dist/
+LenoMusic/downloads/
+dist/LenoMusic 2.app/

@@ -1,0 +1,98 @@
+// 测试 Array.map 泛型推断：类型守卫注入 callback 参数类型
+
+import arrays
+
+main() {
+    Array[int] nums = [1, 2, 3, 4, 5]
+
+    // map 返回 Array[int]（算术运算）
+    Array[int] doubled = nums.map(func(any x, any i) { return x * 2 })
+    assert_eq(doubled[0], 2)
+    assert_eq(doubled[4], 10)
+
+    // map 返回 Array[float]（浮点运算）
+    Array[float] halved = nums.map(func(any x, any i) { return _float(x) / 2.0 })
+    assert_eq(halved[0], 0.5)
+
+    // map 返回 Array[string]（类型守卫让 x 为 int → _str(x) 返回 string）
+    Array[string] strs = nums.map(func(any x, any i) { return _str(x) })
+    assert_eq(strs[0], "1")
+    assert_eq(strs[4], "5")
+
+    // map 返回 Array[bool]（类型守卫让 x 为 int → x > 3 返回 bool）
+    Array[bool] flags = nums.map(func(int x, any i) { return x > 3 })
+    assert_eq(flags[0], false)
+    assert_eq(flags[3], true)
+
+    // map 返回 Array[int]（平方）
+    Array[int] squared = nums.map(func(any x, any i) { return x * x })
+    assert_eq(squared[0], 1)
+    assert_eq(squared[4], 25)
+
+    // 链式操作：filter → map
+    Array[int] big = nums.filter(func(int x, any i) { return x > 2 })
+    Array[int] big_doubled = big.map(func(any x, any i) { return x * 10 })
+    assert_eq(big_doubled[0], 30)
+
+    // === Array.reduce 的泛型推断（v3.2.8 起：结果类型 = **回调返回类型**）===
+    //   此前 reduce 落到注册表的 any ⇒ `int s = nums.reduce(...)` **编译不过**
+    //   （只能 `var s = ...` 再手动收窄）。与上面的 map 用例是同一套"类型守卫"手法：
+    //   临时把回调的 (累加器, 元素) 两个参数符号设成 (init 的实参类型, 接收者元素类型)。
+    int sum = nums.reduce(func(int a, int b) { return a + b }, 0)
+    assert_eq(sum, 15)
+
+    int maxv = nums.reduce(func(int a, int b) { return if a > b then a else b }, 0)
+    assert_eq(maxv, 5)
+
+    // ★ 2026-11-03：initial **可选**（与文档一致）—— 不传初值时用首元素起算。
+    //   修前注册成 NATIVE_FIXED ⇒ 语义层报「期望 2, 实际 1」/「期望 3, 实际 2」✗
+    int sum_noinit = nums.reduce(func(int a, int b) { return a + b })
+    assert_eq(sum_noinit, 15)
+    int r_mod_noinit = arrays.reduce(nums, func(int a, int b) { return a + b })
+    assert_eq(r_mod_noinit, 15)
+
+    // ★ 2026-11-03（审查补充）：**空数组 + 有初值 ⇒ 返回初值**（标准 reduce 语义）
+    //   此前先判 count==0 就抛错，`[].reduce(f, 42)` 报「不能在空数组上调用」，
+    //   明明给了兜底值却被拒 —— 与"initial 可选"的语义不一致。
+    Array[int] empty = []
+    int empty_with_init = empty.reduce(func(int a, int b) { return a + b }, 42)
+    assert_eq(empty_with_init, 42, "空数组 + 初值 ⇒ 返回初值")
+    int empty_mod = arrays.reduce(empty, func(int a, int b) { return a + b }, 7)
+    assert_eq(empty_mod, 7, "模块形式：空数组 + 初值")
+
+    Array[float] fs = [1.5, 2.5, 3.0]
+    float fsum = fs.reduce(func(float a, float b) { return a + b }, 0.0)
+    assert_eq(fsum, 7.0)
+
+    // ⚠ 已知边界（未修）：回调**形参写成 `any`** 时仍会退化成 any
+    //   （`nums.reduce(func(any a, any b) { return a + b }, 0)` ⇒ any）——
+    //   与 map 的"类型守卫"同一机制：守卫只改写**符号类型**，而函数体表达式的类型
+    //   可能已被更早的遍历缓存（`ast->cached_type`）⇒ 那些未标注形参的写法拿不到结果。
+    //   实用建议：reduce/map 的回调**把形参类型写出来**（本文件上面全部如此）。
+
+    Array[string] words = ["a", "b", "c"]
+    string joined = words.reduce(func(string a, string b) { return a + b }, "")
+    assert_eq(joined, "abc")
+
+    // === **模块形态**的 map / reduce（v3.2.8：与实例形态共用同一套推断）===
+    //   为什么要单独钉"两种写法精度一致"：此前实例形态有守卫、模块形态**没有** ⇒ 实测
+    //   `Array[int] m = arrays.map(nums, fn)` 报 `Array[any]`，而 `nums.map(fn)` 却是 `Array[int]`
+    //   —— 同一件事换个拼法就丢类型，用户没法预期。现在两条路都走
+    //   `infer_callback_ret_type`（**唯一实现**，见 semantic_type.c）。
+    Array[int] m_mod = arrays.map(nums, func(int x, int i) { return x * 2 })
+    assert_eq(m_mod.len(), 5)
+    assert_eq(m_mod[4], 10)
+
+    int r_mod = arrays.reduce(nums, func(int a, int b) { return a + b }, 0)
+    assert_eq(r_mod, 15)
+
+    Array[string] s_mod = arrays.map(words, func(string w, int i) { return w + "!" })
+    assert_eq(s_mod[0], "a!")
+    assert_eq(s_mod[2], "c!")
+
+    // 对照：filter 的模块形态本来就精确（规格 `Array[ARG0_ELEM]`，与回调无关）
+    Array[string] f_mod = arrays.filter(words, func(string w, int i) { return w != "b" })
+    assert_eq(f_mod.len(), 2)
+
+    print("test_array_map_infer passed")
+}

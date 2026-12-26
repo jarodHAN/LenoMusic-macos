@@ -1,0 +1,171 @@
+// rands 模块测试
+
+import rands
+import strings
+
+main()
+{
+    // 测试1: ints 生成指定范围的随机整数
+    var r1 = rands.ints(1, 10)
+    print("随机数1: " + r1)
+    assert_eq(r1 >= 1, true)
+    assert_eq(r1 <= 10, true)
+
+    var r2 = rands.ints(100, 200)
+    print("随机数2: " + r2)
+    assert_eq(r2 >= 100, true)
+    assert_eq(r2 <= 200, true)
+
+    // 测试2: 生成多个随机数，验证范围
+    var all_in_range = true
+    for 10 to i {
+        var r = rands.ints(1, 100)
+        if r < 1 or r > 100 {
+            all_in_range = false
+        }
+    }
+    assert_eq(all_in_range, true)
+
+    // 测试3: 生成随机数组 (3个参数: n, min, max)
+    var arr = rands.array(5, 1, 100)
+    assert_eq(arr.len(), 5)
+    for arr to val {
+        assert_eq(val >= 1, true)
+        assert_eq(val <= 100, true)
+    }
+
+    // 测试4: int_array 生成不重复的随机排列 (2个参数: min, max)
+    var arr2 = rands.int_array(1, 10)
+    assert_eq(arr2.len(), 10)
+
+    // 测试5: 随机浮点数 om()
+    var rf = rands.om()
+    print("随机浮点数: " + rf)
+    assert_eq(rf >= 0.0, true)
+    assert_eq(rf < 1.0, true)
+
+    // 测试6: floats 生成范围浮点数
+    var rf2 = rands.floats(0.0, 10.0)
+    print("范围浮点数: " + rf2)
+    assert_eq(rf2 >= 0.0, true)
+    assert_eq(rf2 < 10.0, true)
+
+    // ---- 类型契约（v3.2.6，编译期把关）----
+    //   `choice(arr)` 返回**元素本身**、`sample(arr,n)` / `shuffle(arr)` 返回**与入参同元素类型**的数组
+    //   —— 靠关系型规格 `NATIVE_T_ARG0_ELEM` / `NATIVE_T_ARR_ARG0_ELEM`（返回类型跟第 0 个实参走）。
+    //   下面全是**不做收窄**的强类型局部变量 ⇒ 规格一漂（改回 any / Array[any]）就编译失败。
+    //   为什么值得钉：native 规格**只在编译期生效**，运行期不校验元素类型 ⇒ 只有编译期能挡住这类回归。
+    var nums = [7, 8, 9]
+    int picked = rands.choice(nums)
+    Array[int] shuffled = rands.shuffle(nums)
+    Array[int] sampled = rands.sample(nums, 2)
+    assert_eq(shuffled.len(), 3)
+    assert_eq(sampled.len(), 2)
+    assert_eq(picked >= 7 and picked <= 9, true)
+    assert_eq(shuffled[0] + shuffled[1] + shuffled[2], 24)   // 元素是 int ⇒ 能直接做运算
+
+    // ---- 从 examples/rands 收编（2026-09-27）：bools / str / seed(可重复) / gauss / BigInt 档 ints ----
+    //   这几个此前在 assert/ 里**零覆盖**（示例是纯 print、无人校验）—— 其中 `seed` 的
+    //   "同种子 ⇒ 同序列"是随机模块最要紧的**可用性保证**，最该钉住。
+    assert_eq(rands.bools(1.0), true)          // 概率 1.0 ⇒ 恒 true
+    assert_eq(rands.bools(0.0), false)         // 概率 0.0 ⇒ 恒 false
+    bool maybe = rands.bools(0.5)              // 类型契约：返回 bool（不是 any）
+    assert_eq(maybe == true or maybe == false, true)
+
+    string rs = rands.str(8, "abc")
+    assert_eq(rs.len(), 8)                     // 长度按请求
+    assert_eq(rs.has("d"), false)              // 字符集限定：不会出现 'd'
+
+    rands.seed(12345)
+    int rq1 = rands.ints(1, 100)
+    rands.seed(12345)
+    int rq2 = rands.ints(1, 100)
+    assert_eq(rq1, rq2)                        // 同种子 ⇒ 同序列（可重现）
+
+    float rg = rands.gauss(50, 10)             // 类型契约：返回 float
+    assert_eq(rg > -500.0 and rg < 600.0, true)
+
+    // 大范围 rands.ints：范围 > int32 ⇒ 走 BigInt 分支（`min + rand_limbs % range`）
+    //   ⚠ 这里此前**必崩**（0xC0000005）—— 根因是 BigInt 多 limb 长除法（余数走这条路时
+    //   静默返回 null，再被解引用）。2026-09-27 **已修** ✓ 所以现在可以真断言了：
+    //   详见 assert/test_bigint_arith.leno 的回归块与 docs 实例二十一。
+    assert_eq(rands.ints(1, 4294967296) > 0, true)     // 2^32 上限（int64 快路）
+    var rbig = rands.ints(1, 10000000000)              // 更大范围（BigInt 路）⇒ 修前必崩
+    assert_eq(rbig >= 1 and rbig <= 10000000000, true)
+
+    // ---- 参数边界：不静默纠正 / 不静默截断（2026-11-16）----
+    //   修前实测：`ints(10, 3)` **静默对调**成 [3,10]、`floats(4.0, 2.0)` 算出**小于 min** 的值、
+    //   `sample([1,2,3], 5)` **静默返回 3 个**（调用方以为拿到 5 个）。
+    int e_ints = 0
+    try { var _a = rands.ints(10, 3) } catch e { e_ints += 1; assert_true(strings.has(e.msg, "不能大于 max")) }
+    assert_eq(e_ints, 1, "ints(min>max) 必须报错（不再静默对调）")
+
+    int e_floats = 0
+    try { var _b = rands.floats(4.0, 2.0) } catch e { e_floats += 1; assert_true(strings.has(e.msg, "不能大于 max")) }
+    assert_eq(e_floats, 1, "floats(min>max) 必须报错")
+
+    int e_sample = 0
+    try { var _c = rands.sample([1, 2, 3], 5) } catch e { e_sample += 1; assert_true(strings.has(e.msg, "超过了数组长度")) }
+    assert_eq(e_sample, 1, "sample(count>len) 必须报错（不再静默截断）")
+
+    int e_sample0 = 0
+    try { var _d = rands.sample([], 2) } catch e { e_sample0 += 1 }
+    assert_eq(e_sample0, 1, "sample(空数组, 2) 必须报错")
+
+    int e_iarr = 0
+    try { var _e = rands.int_array(5, 1) } catch e { e_iarr += 1 }
+    assert_eq(e_iarr, 1, "int_array(min>max) 必须报错")
+
+    int e_arr = 0
+    try { var _f = rands.array(2, 5, 1) } catch e { e_arr += 1 }
+    assert_eq(e_arr, 1, "array(n, min>max) 必须报错")
+
+    // 边界正常路径：min == max、count == len、count == 0
+    assert_eq(rands.ints(7, 7), 7, "ints(min==max) 恒等于该值")
+    assert_eq(rands.sample([1, 2, 3], 3).len(), 3, "sample(count==len) 是全部元素")
+    assert_eq(rands.sample([1, 2, 3], 0).len(), 0, "sample(_,0) 是空数组")
+
+    // ---- 字符集按**字符（码点）**取，不是按字节（2026-12-05 压测）----
+    //   旧实现 `chars[random_bounded(字节数)]` ⇒ `rands.str(8,"中文")` 会切出半个汉字
+    //   （非法 UTF-8，打印成 `�`），而 Leno 的 len / 下标 / 正则都是字符口径 ⇒ 静默错值。
+    var zh = rands.str(20, "中文")
+    assert_eq(zh.len(), 20, "长度按**字符**（20 个汉字）")
+    assert_eq(zh.byte_len(), 60, "20 个 UTF-8 汉字 = 60 字节")
+    var bad_cp = 0
+    for zh.to_codepoints() to cp {
+        if cp != 0x4E2D and cp != 0x6587 { bad_cp = bad_cp + 1 }
+    }
+    assert_eq(bad_cp, 0, "字符集限定为「中」「文」：不能出现其它码点/半个汉字")
+    var em = rands.str(15, "a😀文")
+    assert_eq(em.len(), 15, "混合 1/3/4 字节字符集 ⇒ 仍按字符数")
+    var bad_em = 0
+    for em.to_codepoints() to cpe {
+        if cpe != 97 and cpe != 128512 and cpe != 0x6587 { bad_em = bad_em + 1 }
+    }
+    assert_eq(bad_em, 0, "4 字节 emoji 也是完整字符（不能切出半个）")
+
+    // ---- array() 的满 int32 范围（2026-12-05 压测）----
+    //   旧实现 `(uint32_t)(max - min + 1)` 在 INT_MIN..INT_MAX 时按 int 溢出成 0 ⇒
+    //   每个元素都静默变成 INT_MIN。现在范围用 int64 计算，满 32 位直接取 uint32。
+    rands.seed(7)
+    var full = rands.array(8, -2147483648, 2147483647)
+    assert_eq(full.len(), 8)
+    var all_min = true
+    var in_range = true
+    for full to fv {
+        if fv != -2147483648 { all_min = false }
+        if fv < -2147483648 or fv > 2147483647 { in_range = false }
+    }
+    assert_eq(all_min, false, "满 int32 范围不能恒等于 INT_MIN")
+    assert_eq(in_range, true, "每个元素都在 [INT_MIN, INT_MAX] 内")
+
+    // int_array 的超大范围要明确报错（范围用 int64 算 ⇒ 不会溢出成负数而绕过上限检查）
+    int e_iabig = 0
+    try { var _g = rands.int_array(-2147483648, 2147483647) } catch e {
+        e_iabig += 1
+        assert_true(strings.has(e.msg, "范围太大"))
+    }
+    assert_eq(e_iabig, 1, "int_array 满 int32 范围必须报「范围太大」")
+
+    print("test_rands passed")
+}

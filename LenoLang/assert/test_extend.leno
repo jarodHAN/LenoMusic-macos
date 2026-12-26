@@ -1,0 +1,102 @@
+// `extend` —— 把 struct 的方法写到别处（2026-11-02）
+// 设计：LenoDocsSrc/site/struct_extend_设计草案.html
+//
+// 覆盖：基本用法 / 定义顺序无关 / 多个 extend 块 / 跨块访问 pri 字段与方法 /
+//       改字段 / extend 方法互相调用 / **泛型 struct**（方法里直接引用 T）/
+//       `export func` 修饰（与写在 struct 里的写法一致）/ `export struct` 上的 extend
+// ⚠ 报错类场景（重名、加字段、目标不存在、跨模块写法）没法在这里断言 ——
+//    它们会让本文件编不过。那几条由设计文档第 9 节的验收清单手工核对 ✓
+
+struct Player {
+    int hp = 100
+    string name = "aria"
+    pri int secret = 7
+
+    func base(): int { return hp }
+
+    pri func inner(): int { return secret }
+}
+
+// ① 一个 extend 块：改字段 + 调 struct 内的 pri 方法
+extend Player {
+    func damage(int n): int {
+        hp = hp - n
+        return hp
+    }
+
+    func readSecret(): int { return inner() + secret }   // pri 方法 / pri 字段都能用
+
+    pri func helper(): string { return "h-" + name }
+}
+
+// ② 第二个 extend 块：可以调用前一个块里的 pri 方法（同一类型，语义一致）
+extend Player {
+    func combo(): string { return helper() + "!" }
+}
+
+// ②b `export func` 修饰（2026-11-04）：此前被当成"加字段"报错（文档却写着允许 export）
+extend Player {
+    export func exported(): int { return 2 }
+}
+
+// ③ extend 写在 struct **之前**（顺序无关）
+extend Later {
+    func hello(): string { return "hi-" + who }
+}
+
+struct Later {
+    string who = "later"
+}
+
+// ③b `export struct` 上的同文件 extend（2026-11-04）：此前合并扫描只认裸 AST_STRUCT_DEF，
+//     `export struct` 包在 AST_EXPORT 里 ⇒ 报"目标类型在本文件里没有定义"，方法全不生效
+export struct EPlayer {
+    int v = 2
+}
+
+extend EPlayer {
+    func twice(): int { return v * 2 }
+}
+
+// ④ 泛型 struct：extend 里**不写** `[T]`（写法见 test_diag_static_errors 的负例），
+//    方法签名/方法体里的 T 直接按 struct 声明的类型参数解析（2026-11-03 验证）
+struct Box[T] {
+    T v
+}
+
+extend Box {
+    func peek(): T { return v }
+}
+
+main()
+{
+    // ① 基本：struct 内方法与 extend 方法共存，且共享字段
+    var p = new Player()
+    assert_eq(p.base(), 100)
+    assert_eq(p.damage(30), 70)
+    assert_eq(p.hp, 70)                    // extend 里改的就是同一个字段
+    assert_eq(p.base(), 70)
+
+    // ② pri 字段 + pri 方法跨块可用
+    assert_eq(p.readSecret(), 14)          // inner()=7 + secret=7
+
+    // ③ 两个 extend 块之间互调
+    assert_eq(p.combo(), "h-aria!")
+    assert_eq(p.exported(), 2)
+
+    // ④ 顺序无关：extend 在前照样能调
+    var l = new Later()
+    assert_eq(l.hello(), "hi-later")
+
+    // ④b `export struct` 上的 extend 也能合并进来
+    var ep = new EPlayer()
+    assert_eq(ep.twice(), 4)
+
+    // ⑤ 泛型 struct 的 extend 方法（T 由 struct 的参数解析）
+    var b = new Box[int](v = 5)
+    assert_eq(b.peek(), 5)
+    var bi = new Box[string](v = "hi")
+    assert_eq(bi.peek(), "hi")
+
+    print("test_extend passed")
+}

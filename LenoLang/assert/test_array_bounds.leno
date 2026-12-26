@@ -1,0 +1,218 @@
+// 回归测试：数组索引读 / 写与 append 的边界与语义（§8.28 / §8.29）
+//
+// 覆盖：越界读必须抛可被 try/catch 捕获的「数组索引越界」异常（正下标与负下标都测）、
+//       `arr.add(v)` 的扩容、`arr[i]=v` 的覆盖与相邻元素不受影响、
+//       写入的必须是 Value 而不是裸位模式、非数组接收者（dict）走通用路径。
+//
+// 背景（历史，§8.28/§8.29）：当时机器码里的索引快路径读 `count` 用了 64 位加载，
+// 把相邻的 `capacity` 一起读进来 ⇒ 越界检查失效、越界读**不再报错**（静默读到数组之外）。
+// 修法：改用 32 位零扩展加载；并把"越界"从"记录错误但继续跑完循环"改成
+// "立刻回到解释器报错"—— 否则错误会被静默吞掉（当时实测 caught=0，应为 239）。
+
+import arrays
+
+var bad = 0
+
+func fail(int tag):int {
+    print("FAIL case " + tag)
+    bad = bad + 1
+    return 0
+}
+
+main() {
+    // ---- 1) 越界读：必须与解释器一样可被 try/catch 捕获（61..299 共 239 次）----
+    var a = [1, 2, 3]
+    var caught = 0
+    var wrong = 0
+    var i = 0
+    while i < 300 {
+        var ix = 1
+        if i > 60 { ix = 9 }
+        try {
+            var v = a[ix]
+            if ix == 1 and v != 2 { wrong = wrong + 1 }
+        } catch {
+            caught = caught + 1
+        }
+        i = i + 1
+    }
+    if caught != 239 { print("越界捕获=" + caught); fail(1) }
+    if wrong != 0 { print("合法下标读值错误 " + wrong + " 次"); fail(1) }
+
+    // ---- 2) 负下标同样必须捕获 ----
+    var neg = 0
+    i = 0
+    while i < 300 {
+        var ix = 0
+        if i > 60 { ix = -1 }
+        try {
+            var v2 = a[ix]
+        } catch {
+            neg = neg + 1
+        }
+        i = i + 1
+    }
+    if neg != 239 { print("负下标捕获=" + neg); fail(2) }
+
+    // ---- 3) add 快路径：300 次 append（含扩容）后 len 与内容正确 ----
+    var b = []
+    i = 0
+    while i < 300 { b.add(i)
+        i = i + 1 }
+    if arrays.len(b) != 300 { print("len=" + arrays.len(b)); fail(3) }
+    var s = 0
+    i = 0
+    while i < 300 { s = s + b[i]
+        i = i + 1 }
+    if s != 44850 { print("sum=" + s); fail(3) }
+
+    // ---- 4) 下标写快路径：反复覆盖同一元素，其他元素不受影响 ----
+    var c = [1, 2, 3, 4, 5, 6, 7, 8]
+    i = 0
+    while i < 300 { c[1] = i
+        i = i + 1 }
+    if c[1] != 299 { fail(4) }
+    if c[0] != 1 or c[2] != 3 or c[7] != 8 { print("相邻元素被破坏"); fail(4) }
+
+    // ---- 5) 下标写 + 读回，验证写入的是 Value 而不是 raw 位模式 ----
+    var d = [0, 0, 0, 0, 0, 0, 0, 0]
+    i = 0
+    while i < 300 {
+        d[3] = i * 2
+        if d[3] != i * 2 { fail(5) }
+        i = i + 1
+    }
+
+    // ---- 6) 容量满 → 慢路径扩容，数据不能丢 ----
+    var e = []
+    i = 0
+    while i < 3000 { e.add(i)
+        i = i + 1 }
+    if arrays.len(e) != 3000 { print("len=" + arrays.len(e)); fail(6) }
+    var s2 = 0
+    i = 0
+    while i < 3000 { s2 = s2 + e[i]
+        i = i + 1 }
+    if s2 != 4498500 { print("sum2=" + s2); fail(6) }
+
+    // ---- 7) append 的结果类型：int 元素应仍是 int（不是 raw/garbage）----
+    var f = []
+    i = 0
+    while i < 300 { f.add(i)
+        i = i + 1 }
+    if f[299] is int {
+    } else {
+        print("元素类型错误")
+        fail(7)
+    }
+    if f[299] != 299 { fail(7) }
+
+    // ---- 9) add 的返回值语义：必须是新长度（int）----
+    //    —— codegen 现在把 `arr.add(x)` **融合**成一条 OP_ARRAY_APPEND（不再走
+    //       GET_METHOD + CALL 的完整方法派发）。融合指令写回的新长度必须与原生
+    //       arr_add 完全一致（实测两侧都返回新长度）；语句上下文（结果丢弃）也要对。
+    var g = [10, 20]
+    var r1 = g.add(30)                     // 表达式上下文
+    if r1 != 3 { print("add 返回值=" + r1); fail(9) }
+    g.add(40)                              // 语句上下文
+    if arrays.len(g) != 4 { print("len=" + arrays.len(g)); fail(9) }
+    if g[3] != 40 { fail(9) }
+
+    // 追加对象元素（字符串）：走数组元素的写屏障路径，读回值必须完好
+    var objs = []
+    objs.add("s1")
+    objs.add("s2")
+    if objs[0] != "s1" or objs[1] != "s2" { print("对象元素读回错误"); fail(9) }
+
+    // ---- 8) 非数组接收者仍走慢路径且语义正确（dict）----
+    var h = {}
+    i = 0
+    while i < 300 { h["k"] = i
+        i = i + 1 }
+    if h["k"] != 299 { fail(8) }
+
+    // ---- 10) 下标**写**的越界：必须抛可捕获的「数组索引越界」（正/负下标都测）----
+    //    —— 特化写指令 OP_INDEX_SET_ARRAY_INT（Array[int] + int 下标时发射）与通用
+    //       OP_INDEX_SET 的越界分支是**两段独立代码**，报错文本与"可捕获"必须一致。
+    //       此前本文件只覆盖了越界**读**：套件全绿也不代表这条新分支被走到。
+    var w = [1, 2, 3]
+    var w_pos = 0
+    var w_neg = 0
+    i = 0
+    while i < 300 {
+        var ix2 = 1
+        if i > 60 { ix2 = 9 }
+        try {
+            w[ix2] = 7
+        } catch e {
+            w_pos = w_pos + 1
+            if e.msg.find("数组索引越界") < 0 { print("写越界文本=" + e.msg); fail(10) }
+        }
+        i = i + 1
+    }
+    if w_pos != 239 { print("写越界捕获=" + w_pos); fail(10) }
+    if w[0] != 1 or w[1] != 7 or w[2] != 3 { print("写越界破坏了数组"); fail(10) }
+
+    i = 0
+    while i < 300 {
+        var ix3 = 0
+        if i > 60 { ix3 = -1 }
+        try {
+            w[ix3] = 8
+        } catch {
+            w_neg = w_neg + 1
+        }
+        i = i + 1
+    }
+    if w_neg != 239 { print("负下标写捕获=" + w_neg); fail(10) }
+
+    // 两条路径（特化 / 通用）的越界报错文本必须逐字一致：
+    //   `wany` 元素类型不是 int ⇒ 不满足发射条件 ⇒ 仍走通用 OP_INDEX_SET。
+    //   ⚠ 长度必须与 `w` 相同（报错文本里带"长度 N"），否则比的是两件不同的事。
+    //   ★ 2026-10-02：引擎错误统一带上「[位置] + [调用栈]」（见 vm_exception.inc），
+    //     而这两处越界**本来就在不同行** ⇒ 只能比第一行（报错正文）；位置块各自
+    //     带自己的行号，另行断言"确实带位置块" ✓
+    var wany = []
+    wany.add(1)
+    wany.add(2)
+    wany.add(3)
+    var msg_any = ""
+    var msg_spec = ""
+    try { wany[9] = 3 } catch e { msg_any = e.msg }
+    try { w[9] = 3 } catch e { msg_spec = e.msg }
+    var head_any = msg_any
+    var head_spec = msg_spec
+    var nl_any = msg_any.find("\n")
+    if nl_any >= 0 { head_any = msg_any.slice(0, nl_any - 1) }
+    var nl_spec = msg_spec.find("\n")
+    if nl_spec >= 0 { head_spec = msg_spec.slice(0, nl_spec - 1) }
+    if head_any != head_spec {
+        print("两侧越界正文不一致: [" + head_any + "] vs [" + head_spec + "]")
+        fail(10)
+    }
+    if not msg_any.has("[位置]") or not msg_spec.has("[位置]") {
+        print("越界报错缺位置块: [" + msg_any + "] vs [" + msg_spec + "]")
+        fail(10)
+    }
+
+    // ---- 11) int48 下标 > INT32_MAX：必须按真实下标报越界，不能 (int) 回绕到 0/2（2026-11-30 修）----
+    //   旧实现 `int i2 = (int)value_to_double(idx)`（以及特化版的 `(int)val_as_int`）对 2^32
+    //   是 UB/截断 ⇒ `a[4294967296]` 静默读到 a[0]、`a[4294967296]=9` 静默改 a[0]。
+    var big = [1, 2, 3]
+    var hugeRead = 0
+    try { var _v = big[4294967296] } catch e { hugeRead = 1; if not e.msg.has("4294967296") { print("大下标报错文本=" + e.msg); fail(11) } }
+    if hugeRead != 1 { print("大下标读未越界"); fail(11) }
+    var hugeWrite = 0
+    try { big[4294967296] = 9 } catch e2 { hugeWrite = 1 }
+    if hugeWrite != 1 { print("大下标写未越界"); fail(11) }
+    if big[0] != 1 or big[1] != 2 or big[2] != 3 { print("大下标写破坏了数组"); fail(11) }
+    var hugeRead808 = 0
+    try { var _v2 = big[4294967298] } catch { hugeRead808 = 1 }
+    if hugeRead808 != 1 { print("大下标+2 读未越界"); fail(11) }
+
+    if bad > 0 {
+        print("test_array_bounds FAILED: " + bad + " 处")
+        _exit(1)
+    }
+    print("test_array_bounds ok")
+}

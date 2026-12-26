@@ -1,0 +1,233 @@
+// 字符串边界情况回归测试
+// 覆盖：索引越界、空字符串、Unicode、特殊字符、方法边界
+
+main()
+{
+    // 测试1: 空字符串
+    var empty = ""
+    assert_eq(empty.len(), 0)
+    assert_eq(empty + "", "")
+    assert_eq(empty == "", true)
+    assert_eq(empty != "", false)
+
+    // 测试2: 字符串索引越界被 try-catch 捕获
+    var caught_oob = false
+    try {
+        var s2 = "hello"
+        var c2 = s2[100]
+    } catch e {
+        caught_oob = true
+    }
+    assert_eq(caught_oob, true)
+
+    // 测试3: 负索引越界
+    var caught_neg = false
+    try {
+        var s3 = "hello"
+        var c3 = s3[-1]
+    } catch e {
+        caught_neg = true
+    }
+    assert_eq(caught_neg, true)
+
+    // 测试4: 边界索引（最后一个字符）
+    var s4 = "hello"
+    assert_eq(s4[0], "h")
+    assert_eq(s4[4], "o")
+
+    // 测试5: 长度1的字符串
+    var one = "x"
+    assert_eq(one.len(), 1)
+    assert_eq(one[0], "x")
+
+    // 测试6: Unicode 字符串（按字符索引）
+    var uni = "你好世界"
+    assert_eq(uni.len(), 4)         // 4个中文字符
+    assert_eq(uni.byte_len(), 12)   // 4个中文字 × 3字节 = 12字节
+    assert_eq(uni[0], "你")         // 按字符索引
+    assert_eq(uni[3], "界")
+
+    // 测试7: 混合 ASCII 和 Unicode
+    var mixed = "hi你好"
+    assert_eq(mixed.len(), 4)       // 4个字符: h, i, 你, 好
+    assert_eq(mixed.byte_len(), 8)  // 2 ASCII + 2中文×3字节 = 8字节
+
+    // 测试8: 字符串拼接边界
+    assert_eq("" + "a", "a")
+    assert_eq("a" + "", "a")
+    assert_eq("" + "", "")
+
+    // 测试9: 字符串比较
+    assert_eq("abc" == "abc", true)
+    assert_eq("abc" == "abd", false)
+    assert_eq("" == "", true)
+    assert_eq("a" == "A", false)
+
+    // 测试10: 字符串方法 - trim 边界
+    assert_eq("  hello  ".trim(), "hello")
+    assert_eq("   ".trim(), "")
+    assert_eq("".trim(), "")
+    assert_eq("hello".trim(), "hello")
+
+    // 测试11: 字符串方法 - to_upper / to_lower
+    assert_eq("hello".to_upper(), "HELLO")
+    assert_eq("HELLO".to_lower(), "hello")
+    assert_eq("".to_upper(), "")
+    assert_eq("".to_lower(), "")
+    assert_eq("123".to_upper(), "123")
+
+    // 测试12: 字符串方法 - starts_with / ends_with
+    assert_eq("hello".starts_with("hel"), true)
+    assert_eq("hello".starts_with(""), true)
+    assert_eq("hello".starts_with("world"), false)
+    assert_eq("hello".ends_with("llo"), true)
+    assert_eq("hello".ends_with(""), true)
+    assert_eq("hello".ends_with("world"), false)
+    assert_eq("".starts_with(""), true)
+    assert_eq("".ends_with(""), true)
+
+    // 测试13: 字符串方法 - has
+    assert_eq("hello".has("ell"), true)
+    assert_eq("hello".has("hello"), true)
+    assert_eq("hello".has(""), true)
+    assert_eq("hello".has("world"), false)
+    assert_eq("".has(""), true)
+    assert_eq("".has("a"), false)
+
+    // 测试14: 字符串方法 - replace
+    assert_eq("hello".replace("l", "r"), "herro")
+    assert_eq("hello".replace("", "-"), "-h-e-l-l-o-")   // 空字符串替换：在每个字符间插入
+    assert_eq("hello".replace("z", "x"), "hello")
+    assert_eq("aaa".replace("a", "bb"), "bbbbbb")
+
+    // 测试15: 字符串方法 - split
+    var parts = "a,b,c".split(",")
+    assert_eq(parts.len(), 3)
+    assert_eq(parts[0], "a")
+    assert_eq(parts[2], "c")
+
+    // split 空分隔符
+    var chars = "abc".split("")
+    assert_eq(chars.len(), 3)
+    // ★ 2026-11-02：空分隔符按**字符**切，不是按字节（修前 "你好".split("") 得 6 个乱码）
+    var uchars = "你好".split("")
+    assert_eq(uchars.len(), 2)
+    assert_eq(uchars[0], "你")
+    assert_eq(uchars[1], "好")
+    assert_eq(uchars[0].len(), 1)
+
+    // split 无匹配
+    var no_match = "hello".split(",")
+    assert_eq(no_match.len(), 1)
+    assert_eq(no_match[0], "hello")
+
+    // 测试16: 字符串方法 - take
+    assert_eq("hello world".take(0, 5), "hello")
+    assert_eq("hello world".take(6, 11), "world")
+    assert_eq("hello".take(0, 5), "hello")
+    assert_eq("hello".take(2, 5), "llo")
+
+    // 测试17: 字符串方法 - reverse
+    assert_eq("hello".reverse(), "olleh")
+    assert_eq("".reverse(), "")
+    assert_eq("a".reverse(), "a")
+
+    // 测试18: 字符串方法 - rep (重复)
+    assert_eq("ab".rep(3), "ababab")
+    assert_eq("x".rep(1), "x")
+    assert_eq("x".rep(0), "")
+
+    // 测试19: 字符串方法 - count
+    assert_eq("hello".count("l"), 2)
+    assert_eq("hello".count("o"), 1)
+    assert_eq("hello".count("z"), 0)
+    assert_eq("aaa".count("a"), 3)
+    assert_eq("".count("a"), 0)
+
+    // 测试20: 字符串方法 - find（0-indexed，字符索引，找不到返回 -1）
+    assert_eq("hello world".find("world", 0, true), 6)
+    assert_eq("hello world".find("hello", 0, true), 0)
+    assert_eq("hello world".find("xyz", 0, true), -1)
+    // Unicode find 测试
+    assert_eq("你好世界".find("世界"), 2)  // 字符索引
+
+    // 测试21: 字符串方法 - pad_start / pad_end
+    assert_eq("5".pad_start(3, "0"), "005")
+    assert_eq("hi".pad_start(5, " "), "   hi")
+    assert_eq("hi".pad_end(5, " "), "hi   ")
+    // ★ 2026-11-02：target_len 按**字符**计（不是字节），填充字符可以是多字节
+    //   修前 `"你好".pad_start(5, "x")` 因 5 <= 6(字节) 原样返回 ✗
+    //   修前 `"ab".pad_start(4, "中")` 只取 0xE4 一字节 ⇒ 非法 UTF-8 ✗
+    assert_eq("你好".pad_start(5, "x"), "xxx你好")
+    assert_eq("你好".pad_end(5, "x"), "你好xxx")
+    assert_eq("ab".pad_start(4, "中"), "中中ab")
+    assert_eq("ab".pad_end(4, "中"), "ab中中")
+    assert_eq("你好".pad_start(2, "x"), "你好")   // 不截断
+
+    // ★ 2026-11-09 补：pad_start 的几个未覆盖边界
+    //   （起因：我一度加了个 `strings.pad_left`，后来发现 pad_start 早就存在且更好 ⇒
+    //     删掉重复 API，改为把缺的边界补在这里）
+    assert_eq("7".pad_start(3), "  7")            // 省略 fill ⇒ 补空格
+    assert_eq("a".pad_start(3, "xy"), "xxa")      // fill 多字符 ⇒ 只取首个
+    assert_eq("abc".pad_start(0, "0"), "abc")     // 宽度 0 ⇒ 原样
+    assert_eq("abc".pad_start(-5, "0"), "abc")    // 宽度为负 ⇒ 原样
+    assert_eq("".pad_start(3, "0"), "000")        // 空串补宽
+    assert_eq("a".pad_start(3, ""), "  a")        // 空 fill ⇒ 退回空格
+
+    // 测试22: 字符串方法 - slice
+    assert_eq("hello".slice(1, 2), "el")
+    assert_eq("hello".slice(0, 4), "hello")
+
+    // 测试23: 字符串方法 - byte
+    var byte_val = "A".byte(0)
+    assert_eq(byte_val, 65)
+
+    // 测试24: 特殊字符
+    assert_eq("hello\nworld".has("\n"), true)
+    assert_eq("tab\there".has("\t"), true)
+    assert_eq("quote\"here".has("\""), true)
+
+    // 测试25: 字符串插值边界
+    var x = 0
+    assert_eq($"x={x}", "x=0")
+    var null_str = null
+    assert_eq($"n={null_str}", "n=null")
+
+    // 测试26: 字符串与类型转换
+    assert_eq(_str(42), "42")
+    assert_eq(_str(3.14), "3.14")
+    assert_eq(_str(true), "true")
+    assert_eq(_str(null), "null")
+
+    // 测试27: 字符串与 in / not in
+    assert_eq("ell" in "hello", true)
+    assert_eq("xyz" in "hello", false)
+    assert_eq("xyz" not in "hello", true)
+
+    // 测试28: 字符串方法链式调用
+    assert_eq("  Hello World  ".trim().to_lower(), "hello world")
+    assert_eq("hello".to_upper().reverse(), "OLLEH")
+
+    // 测试29: trim_start / trim_end（2026-09-27 从 examples/strings 收编 —— 全仓此前**零覆盖**）
+    //   ⚠ 与 trim() 的区别：只修剪**一侧**；`trim()` 的用例在同文件测试28 ✓
+    assert_eq("  hi  ".trim_start(), "hi  ")
+    assert_eq("  hi  ".trim_end(), "  hi")
+    assert_eq("  hello world  ".trim_start(), "hello world  ")
+    assert_eq("  hello world  ".trim_end(), "  hello world")
+
+    // 测试30: Unicode 的实例方法（`slice` / `take` 按**字符**索引，`reverse` 按字符反转）
+    //   （2026-09-27 从 examples/strings/UTF-8 中文测试.leno 收编 —— 原来只测过 ASCII）
+    //   为什么要钉：多字节字符上的索引口径最容易出错（按字节切会把汉字切碎）
+    var utf = "Hello 世界! 你好 Leno!"
+    assert_eq(utf.slice(0, 4), "Hello")
+    assert_eq(utf.slice(6, 7), "世界")
+    assert_eq(utf.slice(10, 11), "你好")
+    assert_eq(utf.take(6, 2), "世界")
+    assert_eq(utf.take(10, 2), "你好")
+    var cn = "中华人民共和国"
+    assert_eq(cn.slice(0, 1), "中华")
+    assert_eq(cn.slice(2, 4), "人民共")
+    assert_eq(cn.reverse().reverse(), cn)      // 反转两次回到原样（若按字节反转会切碎汉字）
+
+    print("test_string_edge passed")
+}

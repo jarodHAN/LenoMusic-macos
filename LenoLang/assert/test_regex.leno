@@ -1,0 +1,508 @@
+// 正则表达式模块测试
+import regexs
+import strings
+
+main() {
+    print("=== 测试 regexs 模块 ===")
+
+    // ========== 测试 match ==========
+    print("\n--- 测试 match ---")
+
+    // 基本匹配
+    assert_eq(regexs.match("hello", "[a-z]+"), true)
+    assert_eq(regexs.match("hello123", "[a-z]+[0-9]+"), true)
+    assert_eq(regexs.match("hello", "^hello$"), true)
+
+    // 不匹配的情况
+    assert_eq(regexs.match("Hello", "^[a-z]+$"), false)
+    assert_eq(regexs.match("123", "^[a-z]+$"), false)
+
+    // 使用点号匹配
+    assert_eq(regexs.match("abc", "a.c"), true)
+
+    print("match 测试通过!")
+
+    // ========== 测试 find ==========
+    print("\n--- 测试 find ---")
+
+    // 基本查找（0-indexed，未找到返回 -1）
+    assert_eq(regexs.find("Hello, World!", "World"), 7)
+    assert_eq(regexs.find("abc123def", "[0-9]+"), 3)
+
+    // 未找到
+    assert_eq(regexs.find("Hello", "xyz"), -1)
+
+    // 查找开头
+    assert_eq(regexs.find("Hello", "^Hello"), 0)
+
+    // ★ 2026-10-10（A 组第 5 条）：**偏移按字符**（与切片 / .len() / strings.find 同口径 ✓）
+    //   ⚠ 例子必须选"两种口径结果不同"的 ✗ —— 旧文档曾用 `"abc中文def"` 找 `"中文"`⇒3，
+    //     可前三个字符是 ASCII ⇒ 字节数 == 字符数 ✗ 根本区分不出来（那次结论因此错了 ✗）。
+    //     `"中文字abc"`：字符下标 3 ✓ / 字节偏移 9 ✗ ⇒ 能区分 ✓
+    assert_eq(regexs.find("中文字abc", "abc"), 3)
+    assert_eq("中文".len(), 2)          // 字符口径（对照：byte_len 才是 6 ✓）
+
+    print("find 测试通过!")
+
+    // ========== 测试 find_all ==========
+    print("\n--- 测试 find_all ---")
+
+    var matches = regexs.find_all("abc123def456", "[0-9]+")
+    assert_eq(matches.len(), 2)
+    // 类型契约（v3.2.7，编译期把关）：返回 `Array[RegexMatch]`，字段类型编译期已知
+    //   ⇒ 下面三个强类型局部变量**不做任何收窄**（spec 一漂回裸 Dict 就编译失败）。
+    //   理由同 test_dirs：native 规格**只在编译期生效**，运行期不校验字段类型。
+    string m0_text  = matches[0].text
+    int    m0_start = matches[0].start
+    // ★ 2026-11-20：**下标口径统一成闭区间** ⇒ 字段叫 `last`（末位，含），不再是半开的 `end`
+    int    m0_last  = matches[0].last
+    assert_eq(m0_text, "123")
+    assert_eq(m0_start, 3)
+    assert_eq(m0_last, 5)
+    assert_eq(matches[1].text, "456")
+    assert(not (matches[0] is Dict))     // 守住"不再是 Dict"（旧的 m["x"] 收窄路径已作废）
+
+    // 无匹配
+    var no_matches = regexs.find_all("hello", "[0-9]+")
+    assert_eq(no_matches.len(), 0)
+
+    // ★ 含中文：start/end 同样是**字符**下标 ✓（2026-10-10 改 ✓），且能直接拿去切片 ✓
+    //   实测口径：`"a中b中"` 找 `"中"` ⇒ start=1 / start=3 ✓（按字节会是 1 / 5 ✗）
+    var zh = "a中b中"
+    var zm = regexs.find_all(zh, "中")
+    assert_eq(zm.len(), 2)
+    assert_eq(zm[0].start, 1)
+    assert_eq(zm[1].start, 3)
+    assert_eq(zm[0].text, "中")
+    //   2026-11-20 起 `last` 就是**闭区间末位** ⇒ 与切片同一口径，直接切、不用 -1 ✓
+    assert_eq(zm[0].last, 1, "单字匹配：last == start")
+    assert_eq(zh[zm[0].start : zm[0].last], "中")
+
+    print("find_all 测试通过!")
+
+    // ========== 测试 extract ==========
+    print("\n--- 测试 extract ---")
+
+    assert_eq(regexs.extract("Email: user@example.com", "[a-z]+@[a-z.]+"), "user@example.com")
+    assert_eq(regexs.extract("abc123def", "[0-9]+"), "123")
+    assert_eq(regexs.extract("hello", "[0-9]+"), null)
+
+    print("extract 测试通过!")
+
+    // ========== 测试 extract_all ==========
+    print("\n--- 测试 extract_all ---")
+
+    var all_nums = regexs.extract_all("abc123def456ghi789", "[0-9]+")
+    assert_eq(all_nums.len(), 3)
+    assert_eq(all_nums[0], "123")
+    assert_eq(all_nums[1], "456")
+    assert_eq(all_nums[2], "789")
+
+    // 无匹配
+    var empty = regexs.extract_all("hello", "[0-9]+")
+    assert_eq(empty.len(), 0)
+
+    print("extract_all 测试通过!")
+
+    // ========== 测试 replace ==========
+    print("\n--- 测试 replace ---")
+
+    assert_eq(regexs.replace("hello world", "world", "Leno"), "hello Leno")
+    assert_eq(regexs.replace("abc123def", "[0-9]+", "XXX"), "abcXXXdef")
+
+    // 未找到时返回原字符串
+    assert_eq(regexs.replace("hello", "xyz", "abc"), "hello")
+
+    print("replace 测试通过!")
+
+    // ========== 测试 replace_all ==========
+    print("\n--- 测试 replace_all ---")
+
+    assert_eq(regexs.replace_all("a1b2c3", "[0-9]", "X"), "aXbXcX")
+    assert_eq(regexs.replace_all("hello world hello", "hello", "hi"), "hi world hi")
+
+    print("replace_all 测试通过!")
+
+    // ========== 测试 split ==========
+    print("\n--- 测试 split ---")
+
+    // 基本分割
+    var parts1 = regexs.split("a,b,c", ",")
+    assert_eq(parts1.len(), 3)
+    assert_eq(parts1[0], "a")
+    assert_eq(parts1[1], "b")
+    assert_eq(parts1[2], "c")
+
+    // ---- 尾部空段必须保留（2026-11-15）----
+    //   旧实现把末尾的空段静默丢掉 ⇒ 同一份文本 `strings.split` 给 3 段、`regexs.split` 给 2 段；
+    //   而且与本模块文档的示例（`split("a1b2c3","[0-9]")` ⇒ `["a","b","c",""]`）自相矛盾 ✗
+    var parts2 = regexs.split("a,b,", ",")
+    assert_eq(parts2.len(), 3, "尾部空段要保留")
+    assert_eq(parts2[2], "", "尾部空段是空串")
+    var parts3 = regexs.split("a1b2c3", "[0-9]")
+    assert_eq(parts3.len(), 4, "文档示例：4 段（含末尾空段）")
+    assert_eq(parts3[3], "", "文档示例：末尾是空串")
+
+    // ---- 空输入 ⇒ 空数组（与 strings.split 同口径）----
+    assert_eq(regexs.split("", ",").len(), 0, "空串 split ⇒ 空数组")
+
+    // ---- 零宽模式（空模式）不能当分隔符：**不许死循环/崩溃** ----
+    //   实测旧实现 `regexs.split("ab", "")` 直接 0xC0000005（数组涨爆后写空指针）
+    var parts4 = regexs.split("ab", "")
+    assert_eq(parts4.len(), 1, "零宽模式 ⇒ 不分割（不崩、不丢字）")
+    assert_eq(parts4[0], "ab", "零宽模式：原串原样")
+
+    // ---- limit 是 int48：2^32 不得截断成 0（那样会"一个都不切"）----
+    //   2026-11-30 修：limit 由 int 改 int64。旧实现 `(int)2^32 == 0` ⇒ `count < -1`
+    //   恒假 ⇒ 返回整串 1 段。越大 limit 语义 = "实际上限 = 全切" ⇒ 5 段。
+    assert_eq(regexs.split("a,b,c,d,e", ",", 4294967296).len(), 5, "limit=2^32 ⇒ 全切")
+    assert_eq(regexs.split("a,b,c,d,e", ",", 2).len(), 2, "limit=2 仍只切 2 段")
+
+    print("split 测试通过!")
+
+    // ========== 测试 escape ==========
+    print("\n--- 测试 escape ---")
+
+    assert_eq(regexs.escape("hello.world"), "hello\\.world")
+    assert_eq(regexs.escape("a+b*c?"), "a\\+b\\*c\\?")
+    assert_eq(regexs.escape("[test]"), "\\[test\\]")
+
+    // 验证转义后的字符串可以正确匹配
+    var escaped = regexs.escape("hello.world")
+    assert_eq(regexs.match("hello.world", escaped), true)
+    assert_eq(regexs.match("helloXworld", escaped), false)
+
+    print("escape 测试通过!")
+
+    // ========== 综合测试 ==========
+    print("\n--- 综合测试 ---")
+
+    // 统计单词
+    func count_words(string text):int {
+        var words = regexs.extract_all(text, "[a-zA-Z]+")
+        return words.len()
+    }
+
+    assert_eq(count_words("Hello, World! This is Leno."), 5)
+
+    print("综合测试通过!")
+
+    // ========== 转义简写 `\d` `\w` `\s`（2026-10-01 起**支持**）==========
+    //   演进史留一笔：① 最早 `\d` 被当**字面字母 d**（`match("123","\d+")` 静默 false ✗）
+    //   ② 上一版改为**报错**挡住（不再静默 ✗→✓）③ 现在真正展开成等价字符类 ✓
+    //   ⇒ 这组断言从"必须报错"改成了"能力验证" ✓
+    assert_eq(regexs.match("123", "\\d+"), true)
+    assert_eq(regexs.match("d", "\\d"), false)          // `\d` 不再等于字面 d ✓
+    assert_eq(regexs.match("abc_1", "\\w+"), true)
+    assert_eq(regexs.match(" ", "\\s"), true)
+    assert_eq(regexs.match("abc", "\\D+"), true)        // 取反：非数字 ✓
+    assert_eq(regexs.match("123", "\\D+"), false)
+    assert_eq(regexs.match(" ", "\\W"), true)
+    assert_eq(regexs.match("5", "[\\d]"), true)         // 字符类内的简写（**只认小写** ✓）
+    assert_eq(regexs.match("123", "[\\d]+"), true)
+    assert_eq(regexs.extract("2026-10-01", "\\d+-\\d+-\\d+"), "2026-10-01")
+    assert_eq(regexs.replace("13812345678", "(\\d\\d\\d)\\d\\d\\d\\d(\\d\\d\\d\\d)", "$1****$2"),
+              "138****5678")                            // 简写 + 反向引用一起用 ✓
+    assert_eq(regexs.replace_all("a   b", "\\s+", " "), "a b")
+
+    // ---- 词边界 `\b` / `\B` 与控制字符转义（2026-10-01 起支持）----
+    assert_eq(regexs.match("foo", "\\bfoo\\b"), true)
+    assert_eq(regexs.match("foobar", "\\bfoo\\b"), false)      // 词内不算边界 ✓
+    assert_eq(regexs.find("a cat!", "\\bcat\\b"), 2)
+    assert_eq(regexs.find("scat", "\\bcat\\b"), -1)            // 前面是词字符 ⇒ 无边界 ✓
+    assert_eq(regexs.find("scats", "\\Bcat\\B"), 1)            // `\B` = 非边界 ✓
+    assert_eq(regexs.extract("hello world", "\\bworld\\b"), "world")
+    // 实用场景：**只替换整词**（`scat` 里的 cat 不动 ✓）
+    assert_eq(regexs.replace_all("cat scat cat", "\\bcat\\b", "DOG"), "DOG scat DOG")
+    // 控制字符：`\t` `\n` 等展开成真字符 ✓
+    assert_eq(regexs.match("\t", "\\t"), true)
+    assert_eq(regexs.match("\n", "\\n"), true)
+    assert_eq(regexs.split("a\nb", "\\n").len(), 2)
+    assert_eq(regexs.replace_all("a\t\tb", "\\t+", "|"), "a|b")
+
+    // 不认识的转义**仍然报错**（别静默当字面量 ✓）—— 顺带钉住"消息指出是哪个转义"
+    var e1 = ""
+    try {
+        regexs.match("x", "\\q")
+    } catch e {
+        e1 = _str(e.msg)
+    }
+    assert_eq(e1.has("不支持的转义"), true)
+    assert_eq(e1.has("\\q"), true)
+
+    // 字符类**内**仍只认小写简写：`[\D]`（类内再取反）语义含糊 ⇒ 报错 ✓
+    var e2 = ""
+    try {
+        regexs.match("x", "[\\D]")
+    } catch e {
+        e2 = _str(e.msg)
+    }
+    assert_eq(e2.has("无效的正则表达式"), true)
+
+    // ★ 2026-11-19：`{n}` / `{n,}` / `{n,m}` **已支持**（此前一律报"不支持量词 {}"；
+    //   再往前是静默把 `a{2}` 当字面量 ⇒ "看着像数据不对"的最难查一类 ✗）
+    assert_eq(regexs.match("aa", "^a{2}$"), true, "①{n} 恰好两次")
+    assert_eq(regexs.match("a", "^a{2}$"), false, "①{n} 次数不足")
+    assert_eq(regexs.match("aaa", "^a{2}$"), false, "①{n} 不能多吃")
+    assert_eq(regexs.match("b", "^a{0}b$"), true, "①{0} 零次（零宽成功）")
+    assert_eq(regexs.match("ab", "^a{0}b$"), false, "①{0} 不吃 a")
+    assert_eq(regexs.match("aaaa", "^a{2,4}$"), true, "②{n,m} 上界内")
+    assert_eq(regexs.match("aaaaa", "^a{2,4}$"), false, "②{n,m} 超上界")
+    assert_eq(regexs.match("a", "^a{2,4}$"), false, "②{n,m} 不足下界")
+    assert_eq(regexs.match("aaaaa", "^a{2,}$"), true, "③{n,} 上不封顶")
+    assert_eq(regexs.match("a", "^a{2,}$"), false, "③{n,} 下界仍生效")
+    //   贪婪 + 回溯：`a{2,3}` 先吃满 3 个，发现后面 `b` 对不上要吐回 2 个 ✓
+    assert_eq(regexs.match("aaab", "^a{2,3}b$"), true, "④贪婪吃满后接字面量")
+    assert_eq(regexs.match("aab", "^a{2,3}b$"), true, "④只需吃 2 个")
+    assert_eq(regexs.match("aaaa", "^a{2,4}a$"), true, "④回退到 3 个才成功")
+    //   真实用途：定长字段再也不用 `[0-9][0-9][0-9][0-9]` 数括号 ✓
+    assert_eq(regexs.match("13812345678", "^[0-9]{11}$"), true, "⑤手机号 11 位")
+    assert_eq(regexs.match("1381234567", "^[0-9]{11}$"), false, "⑤少一位不匹配")
+    assert_eq(regexs.replace("13812345678", "^([0-9]{3})[0-9]{4}([0-9]{4})$", "$1****$2"),
+              "138****5678", "⑤手机号打码（组 + {n}）")
+    assert_eq(regexs.match("abab", "^(ab){2}$"), true, "⑥分组重复")
+    assert_eq(regexs.find("xxxxx123", "[0-9]{2,3}") , 5, "⑥子串查找定位到 5")
+    assert_eq(regexs.match("中文", "^.{2}$"), true, "⑦`{n}` 数的是字符（两个汉字）")
+    assert_eq(regexs.match("中", "^.{2}$"), false, "⑦一个汉字只有 1 个字符")
+
+    // POSIX 字符类 `[:digit:]` 仍**不支持** ⇒ 响亮报错 ✓
+
+    var e7 = ""
+    try {
+        regexs.match("5", "[[:digit:]]")
+    } catch e {
+        e7 = _str(e.msg)
+    }
+    assert_eq(e7.has("不支持 POSIX 字符类"), true)
+
+    // 未闭合的字符类（`[invalid` / 单个 `[`）⇒ 报错
+    //   （以前会一路吃到串尾当"字符类到此为止"⇒ 静默按错内容匹配 ✗）
+    var e9 = ""
+    try {
+        regexs.match("test", "[invalid")
+    } catch e {
+        e9 = _str(e.msg)
+    }
+    assert_eq(e9.has("无效的正则表达式"), true)
+
+    // ★ 替换串里的反向引用（`$1`）**自 2026-10-01 起真支持**（此前是"报错挡住"：
+    //   更早还会把 `$1****$2` **原样写进结果** ✗）
+    assert_eq(regexs.replace("13812345678",
+                             "([0-9][0-9][0-9])[0-9][0-9][0-9][0-9]([0-9][0-9][0-9][0-9])",
+                             "$1****$2"),
+              "138****5678")
+    assert_eq(regexs.replace("2026-10-01", "([0-9]+)-([0-9]+)-([0-9]+)", "$3/$2/$1"), "01/10/2026")
+    // replace_all：**每次匹配按当次捕获**展开（不是全程用第一次的 ✗）
+    assert_eq(regexs.replace_all("a1b2", "([a-z])([0-9])", "$2$1"), "1a2b")
+    assert_eq(regexs.replace_all("a1b2", "([a-z])([0-9])", "$1|$2"), "a|1b|2")
+    assert_eq(regexs.replace("abc123", "[0-9]+", "<$0>"), "abc<123>")   // `$0` = 整体匹配 ✓
+    assert_eq(regexs.replace("x", "x", "$$1"), "$1")                    // `$$` ⇒ 字面 `$` ✓
+    assert_eq(regexs.replace("x", "x", "$$100"), "$100")                // 要写字面 $100 得写 $$100 ✓
+    assert_eq(regexs.replace("x", "x", "a$b"), "a$b")                   // 单独 `$` 原样 ✓
+    // ★ 2026-11-15：**引用不存在的组**改为**运行时错误**（此前静默展开成空串 ⇒
+    //   `replace("cost: b","b","$100")` 得 "cost: 00"，写价格时静默丢数据 ✗）。
+    //   "组存在但本次没参与匹配"（可选组）仍按空串 ✓；`$N` 只认**单个数字** ⇒ `$10` = `$1` + "0"
+    int bad_ref = 0
+    try { var _r1 = regexs.replace("x", "x", "$100") } catch e1 { bad_ref += 1 }
+    try { var _r2 = regexs.replace("a", "(a)", "$1-$5") } catch e2 { bad_ref += 1 }
+    assert_eq(bad_ref, 2, "引用不存在的捕获组必须抛错（实抛 " + _str(bad_ref) + " 条）")
+    assert_eq(regexs.replace("a", "(a)(b)?", "$1-$2"), "a-", "组存在但未参与匹配 ⇒ 空串")
+    assert_eq(regexs.replace("ab", "(a)(b)", "$10"), "a0", "$10 = $1 + 字面 0（组号只认单个数字）")
+
+    // ★ 捕获组（2026-10-01 匹配器重写后**真的可用**）：`groups()` 返回 `[整体, 组1, 组2, ...]`
+    //   此前它只回 1 个元素（名不副实）—— 这条断言从"现状钉桩"升级成了"能力验证" ✓
+    var g1 = regexs.groups("2026-10-01", "([0-9][0-9][0-9][0-9])-([0-9][0-9])-([0-9][0-9])")
+    assert_eq(g1.len(), 4)
+    assert_eq(g1[0], "2026-10-01")     // 整体匹配
+    assert_eq(g1[1], "2026")
+    assert_eq(g1[2], "10")
+    assert_eq(g1[3], "01")
+
+    var g2 = regexs.groups("user@example.com", "([a-z]+)@([a-z.]+)")
+    assert_eq(g2.len(), 3)
+    assert_eq(g2[1], "user")
+    assert_eq(g2[2], "example.com")
+
+    // 未参与本次匹配的组 ⇒ **空串**（数组元素类型是 string ⇒ 不用 null ✓）
+    var g3 = regexs.groups("b", "(a)|(b)")
+    assert_eq(g3.len(), 3)
+    assert_eq(g3[1], "")
+    assert_eq(g3[2], "b")
+
+    // 重复组取**最后一次**匹配（与 Python 一致 ✓）
+    var g4 = regexs.groups("abab", "(ab)+")
+    assert_eq(g4.len(), 2)
+    assert_eq(g4[1], "ab")
+
+    // ---- 回溯（旧匹配器"贪吃不会吐"⇒ 下面这些曾经**静默 false** ✗）----
+    assert_eq(regexs.match("ab.c.def", "[a-z.]+\\.[a-z]+"), true)
+    assert_eq(regexs.match("aaab", "a*a*b"), true)
+    assert_eq(regexs.match("ababc", "(a|b)+c"), true)
+    assert_eq(regexs.match("ac", "(a|b)c"), true)          // 或分支之后要能接上后续 ✓
+    assert_eq(regexs.match("abc", "abc$"), true)
+    assert_eq(regexs.match("", "^$"), true)                // 空串 + 串尾锚定 ✓
+    assert_eq(regexs.match("y", "x?y"), true)
+    assert_eq(regexs.extract("https://www.example.com/path", "[a-zA-Z0-9.]+\\.com"), "www.example.com")
+
+    // 反例：转义花括号照旧可以匹配**字面**花括号 ✓
+    assert_eq(regexs.match("{2}", "\\{2\\}"), true)
+
+    // 反例：合法转义照旧工作 —— 元字符转义，以及类内的 `\-`（阻止范围解释的正当写法 ✓）
+    assert_eq(regexs.match("a.b", "a\\.b"), true)
+    assert_eq(regexs.match("aXb", "a\\.b"), false)
+    assert_eq(regexs.match("-", "[\\-]"), true)
+    assert_eq(regexs.find("a\\b", "\\\\"), 1)   // `\\` = 一个字面反斜杠，位于下标 1
+
+    // ========== `.` 按**字符**前进（2026-11-11 修）==========
+    //   修前 `.` 走 1 **字节** ⇒ `extract("中文", ".")` 返回半个汉字（0xE4，非法 UTF-8，
+    //   打印成 `�`）；而文档写的是"匹配任意单个字符"，且 find / find_all 的位置本来就是
+    //   按字符计的 ⇒ 这是静默错值。字符类在 2026-11-30 也改成按**字符（码点）**匹配了。
+    assert_eq(regexs.extract("中文", "."), "中", "`.` 吃一整个汉字")
+    assert_eq(regexs.extract("中文", ".").to_codepoints().len(), 1, "`.` 结果是一个码点")
+    assert_eq(regexs.extract("中文abc", ".."), "中文", "`..` 两个汉字")
+    assert_eq(regexs.extract("中文abc", ".+"), "中文abc", "`.+` 吃满")
+    assert_eq(regexs.extract("a🙂b", "."), "a", "emoji 串照旧从头开始")
+    assert_eq(regexs.find_all("中文", ".").len(), 2, "find_all(\".\") = 2 个字符")
+    assert_eq(regexs.replace("中文", ".", "X"), "X文", "replace 只替首个（整字符）")
+    assert_eq(regexs.replace_all("中文", ".", "X"), "XX", "replace_all 逐字符")
+    assert_eq(regexs.extract("a中b", ".中."), "a中b", "`.` 与汉字字面量混用")
+    var dm = regexs.find_all("a中b", ".")[1]
+    assert_eq(dm.start, 1, "`.` 匹配位置按字符")
+    assert_eq("a中b"[dm.start : dm.last], "中", "位置切片得到整字（last 是闭区间末位）")
+
+    // ========== 字符类按**字符（码点）**匹配（2026-11-30 修）==========
+    //   修前字符类是"字节集合" ⇒ `[^,]` 用在中文上每次只吃 1 个字节：
+    //     extract("中文","[^,]") 返回**半个汉字**（非法 UTF-8）、replace_all 给出 6 个 x、
+    //     find_all 的 start/last 前后颠倒（start=1 / last=0）。现在与 `.` 同一口径。
+    assert_eq(regexs.extract("中文", "[^,]"), "中", "取反类吃整个汉字")
+    assert_eq(regexs.extract("中文", "[^,]").byte_len(), 3, "取反类结果是一个完整汉字")
+    assert_eq(regexs.replace_all("中文", "[^,]", "x"), "xx", "取反类逐字符替换")
+    var cm = regexs.find_all("中文", "[^,]")
+    assert_eq(cm.len(), 2, "取反类 find_all 两个字符")
+    assert_eq(cm[0].start, 0)
+    assert_eq(cm[0].last, 0)
+    assert_eq(cm[1].start, 1)
+    assert_eq(cm[1].last, 1)
+    assert_eq(regexs.extract("中文", "[一-龥]+"), "中文", "汉字码点区间")
+    assert_eq(regexs.match("文", "[一-龥]"), true)
+    assert_eq(regexs.match("a", "[一-龥]"), false)
+    assert_eq(regexs.match("中", "[中]"), true, "单字类匹配整个汉字")
+    assert_eq(regexs.match("文", "[中]"), false)
+    // 写反的范围（`[z-a]`）现在**报错**，不再静默"这个范围一个字符都不加"
+    int e_rev = 0
+    try { var _r = regexs.match("b", "[z-a]") } catch e { e_rev += 1 }
+    assert_eq(e_rev, 1, "[z-a] 必须报错")
+
+    // ========== 三类"没实现但报错指错真因"（2026-11-16）=========
+    //   修前 `a+?` 与 `(?i)ABC` 都报「量词 '?' 前面没有可重复的元素」⇒ 让人去找量词；
+    //   `(?P<y>...)`（命名组）同样落到那句 ⇒ 完全看不出真因。
+    int e_ng = 0
+    try { var _a = regexs.find("abc", "a+?") } catch e {
+        e_ng += 1
+        assert_true(strings.has(e.msg, "不支持非贪婪"), "非贪婪要报「不支持非贪婪」")
+    }
+    assert_eq(e_ng, 1, "a+? 必须报错")
+
+    int e_flag = 0
+    try { var _b = regexs.find("ABC", "(?i)abc") } catch e {
+        e_flag += 1
+        assert_true(strings.has(e.msg, "不支持内联标志"), "内联标志要报「不支持内联标志」")
+    }
+    assert_eq(e_flag, 1, "(?i) 必须报错")
+
+    int e_name = 0
+    try { var _c = regexs.find("2024", "(?P<y>\\d\\d\\d\\d)") } catch e {
+        e_name += 1
+        assert_true(strings.has(e.msg, "不支持命名组"), "命名组要报「不支持命名组」")
+    }
+    assert_eq(e_name, 1, "(?P<name>) 必须报错")
+
+    // 合法写法照旧：普通捕获组 + groups 按序号
+    assert_eq(regexs.groups("2024-05", "(\\d\\d\\d\\d)-(\\d\\d)")[1], "2024")
+    // 贪婪量词 / 字符类里的 '?' 都不能被上面的检查误伤
+    assert_eq(regexs.find("<a><b>", "<.+>"), 0, "贪婪量词照常")
+    assert_eq(regexs.find("a?b", "a\\?b"), 0, "转义的 ? 是字面量")
+    assert_eq(regexs.find("ab", "a?b"), 0, "可选量词照常")
+
+    // ========== 零宽匹配与 UTF-8 起点（2026-12-01 压测修复）==========
+    //   修前三类静默错值：
+    //   ① 零宽匹配按 1 **字节**推进 ⇒ 串尾 `$` 被反复命中（find_all("ab","$") 给 2 个）、
+    //      汉字被拆进起点（find_all("中文","") 给 6 个、start/last 前后颠倒）；
+    //   ② replace_all 的零宽路径 `*dst++ = *pos++` 按字节复制 ⇒ "-中-文-" 变成字节间夹 '-'（非法 UTF-8），
+    //      串尾零宽还会复制并越过 '\0'（replace_all("ab","$","X") 多一个 NUL）；
+    //   ③ find_match 起点逐字节推进 ⇒ 允许从汉字中间开始匹配（find("中","..") 曾返回 1，
+    //      文本是 2 字节非法 UTF-8）。现在起点只落在字符边界。
+    var z1 = regexs.find_all("中文", "")
+    assert_eq(z1.len(), 3, "零宽 find_all 按字符推进（两个汉字 ⇒ 3 个空匹配）")
+    assert_eq(z1[0].start, 0, "第 1 个空匹配在字符 0")
+    assert_eq(z1[1].start, 1, "第 2 个空匹配在字符 1")
+    assert_eq(z1[2].start, 2, "第 3 个空匹配在字符 2（串尾）")
+    assert_eq(z1[2].last, 1, "空匹配的 last = start - 1")
+
+    assert_eq(regexs.find_all("ab", "$").len(), 1, "串尾零宽只命中 1 次")
+    assert_eq(regexs.extract_all("ab", "$").len(), 1, "extract_all 串尾零宽同样只 1 次")
+    assert_eq(regexs.replace_all("ab", "$", "X"), "abX", "串尾零宽替换不越界、不多字符")
+    assert_eq(regexs.replace_all("ab", "$", "X").byte_len(), 3, "输出长度正确（无尾随 NUL）")
+
+    assert_eq(regexs.replace_all("中文", "", "-"), "-中-文-", "空模式替换按字符插入，不拆汉字")
+    assert_eq(regexs.replace_all("中文", "", "-").byte_len(), 9, "替换结果是合法 UTF-8")
+    assert_eq(regexs.replace_all("a中b", "x?", "-"), "-a-中-b-", "可零宽量词同样按字符推进")
+    assert_eq(regexs.replace_all("aa", "a*", "X"), "XX", "整段匹配后串尾空匹配也要算一次")
+    assert_eq(regexs.find_all("", "").len(), 1, "空串上的零宽匹配（位置 0）")
+    assert_eq(regexs.find_all("", "^").len(), 1, "空串上的 ^ 命中一次")
+
+    // 起点必须是**字符边界**：不能从汉字中间开始匹配
+    assert_eq(regexs.find("中", ".."), -1, "一个汉字不满足两个字符")
+    assert_eq(regexs.find_all("中", "..").len(), 0, "不得从汉字中间切出非法文本")
+    assert_eq(regexs.find_all("中文", "...").len(), 0, "两个汉字不满足三个字符")
+    var z2 = regexs.find_all("中文", "..")
+    assert_eq(z2.len(), 1, "`..` 在两个汉字上命中一次")
+    assert_eq(z2[0].text, "中文", "命中内容是整两个汉字")
+    assert_eq(z2[0].text.byte_len(), 6, "结果是合法 UTF-8（6 字节）")
+
+    // ========== `?` 之后还有后续节点（2026-12-01 压测修复）==========
+    //   修前 RE_QUESTION 可选单元匹配成功就直接返回成功，**不匹配后续链** ⇒ `a?b` 被当成 `a?`：
+    //   `match("abc","^a?b$")` 曾为 true、`extract("ab","a?b")` 给 "a"、`(a?)(b)` 只捕获到 "a"。
+    //   现在与 `*` / `+` / `{n,m}` 同一套"单元 + 续延"语义 ✓
+    assert_eq(regexs.match("a", "a?b"), false, "a?b 不能退化成 a?")
+    assert_eq(regexs.match("abc", "^a?b$"), false, "后面的 b / $ 必须真的匹配上")
+    assert_eq(regexs.extract("ab", "a?b"), "ab", "extract 取完整匹配而非只取可选部分")
+    assert_eq(regexs.extract("xab", "xa?b"), "xab", "可选单元前面的字面量照常")
+    assert_eq(regexs.match("ac", "^a?c$"), true, "吃一次可选单元后接上 c")
+    assert_eq(regexs.match("c", "^a?c$"), true, "跳过可选单元后接上 c")
+    assert_eq(regexs.extract("abab", "(ab)?ab"), "abab", "可选分组后面还有同形内容")
+    var q1 = regexs.groups("ab", "(a?)(b)")
+    assert_eq(q1.len(), 3)
+    assert_eq(q1[0], "ab", "整体匹配是 ab")
+    assert_eq(q1[1], "a", "组 1 捕获到 a")
+    assert_eq(q1[2], "b", "组 2 捕获到 b")
+    var q2 = regexs.groups("xy", "(x?)(y)")
+    assert_eq(q2[0], "xy")
+    assert_eq(q2[1], "x")
+    assert_eq(q2[2], "y")
+    assert_eq(regexs.groups("y", "(x?)(y)")[1], "", "可选组未参与 ⇒ 空串")
+
+    // ========== 字面量里的非 ASCII 字符 + 量词（2026-12-05 压测修复）==========
+    //   修前：非 ASCII 字面量在解析期被拆成**逐字节**的 RE_CHAR 链 ⇒ 量词只绑到**最后一个字节**。
+    //     `中` = E4 B8 AD，`中+` 编成 `E4 B8 AD+`（只让 AD 重复）⇒
+    //     `extract("中中","中+")` 给 "中"、`extract("中中中","中{2}")` 给 null（静默错值/失配）。
+    //   现在每个非 ASCII 字面量作为**整字符**一个节点（RE_CHAR_UTF8），量词作用于整个字符 ✓
+    assert_eq(regexs.extract("中中中", "中+"), "中中中", "汉字字面量 + 贪婪量词")
+    assert_eq(regexs.extract("中中中", "中+").byte_len(), 9, "结果必须是 3 个完整汉字")
+    assert_eq(regexs.extract("中中中", "中{2}"), "中中", "汉字字面量 + {n}")
+    assert_eq(regexs.extract("中中中", "中{1,2}"), "中中", "汉字字面量 + {n,m}")
+    assert_eq(regexs.extract("中中", "中*"), "中中", "汉字字面量 + *")
+    assert_eq(regexs.extract("中中", "中?"), "中", "汉字字面量 + ?")
+    assert_eq(regexs.extract("", "中?"), "", "可选汉字可整体跳过")
+    assert_eq(regexs.extract("中中中文字", "中+文"), "中中中文", "汉字量词后接字面量")
+    assert_eq(regexs.extract_all("中中中", "中+").len(), 1, "find_all 把连续汉字当一段")
+    assert_eq(regexs.replace_all("中中中", "中+", "X"), "X", "replace_all 整段替换")
+    assert_eq(regexs.split("a中中b", "中+").join(","), "a,b", "split 用整段汉字分隔")
+    var zg = regexs.groups("中中中", "(中)+")
+    assert_eq(zg[0], "中中中", "分组 + 量词的整体匹配")
+    assert_eq(zg[1], "中", "分组 + 量词的捕获")
+    assert_eq(regexs.extract("😀😀😀", "😀{2}"), "😀😀", "4 字节字符（emoji）+ 量词")
+    assert_eq(regexs.extract("中中", "中"), "中", "无接量词时行为不变（仍按整字匹配）")
+
+    print("\n=== 所有测试通过! ===")
+}

@@ -1,0 +1,101 @@
+// as 安全类型转换测试
+
+face Shape {
+    func area():float
+}
+
+struct Circle impl Shape {
+    float _radius = 1.0
+
+    func area():float { return 3.14159 * _radius * _radius }
+}
+
+struct Rect impl Shape {
+    float _width = 1.0
+    float _height = 1.0
+
+    func area():float { return _width * _height }
+}
+
+// 测试 1: as 基本类型转换 - 匹配时返回原值
+var x = 42
+var xi = x as int
+assert_eq(xi, 42)
+
+var f = 3.14
+var ff = f as float
+assert_eq(ff, 3.14)
+
+var s = "hello"
+var ss = s as string
+assert_eq(ss, "hello")
+
+var b = true
+var bb = b as bool
+assert_eq(bb, true)
+
+// 测试 2: as 基本类型转换 - 不匹配时返回 null
+// ⚠ `"not_int" as int`（**字符串源**）现在是**编译期错误**（「as 不做字符串解析」✓，
+//   见 test_as_cast_compile_error.leno）—— 要验证"字符串值 as int 运行期回 null"，
+//   只能经 `any` 中转（运行期语义不变 ✓，与测试 6 的 `any_42() as Shape` 同一套路）
+func any_str(): any { return "not_int" }
+var maybe_int = any_str() as int
+assert_eq(maybe_int, null)
+
+var maybe_float = 42 as float
+assert_eq(maybe_float, 42.0)
+
+var maybe_str = 100 as string
+assert_eq(maybe_str, "100")
+
+// 测试 3: as struct 类型转换 - 匹配时返回原值
+var circle = new Circle()
+circle._radius = 5.0
+var c = circle as Circle
+assert_eq(c._radius, 5.0)
+
+// 测试 4: as struct 类型转换 - 不匹配时返回 null
+var rect = new Rect()
+var not_circle = rect as Circle
+assert_eq(not_circle, null)
+
+// 测试 5: as face 类型转换 - 匹配时返回原值
+var shape1 = new Circle()
+shape1._radius = 2.0
+var as_shape = shape1 as Shape
+assert_eq(as_shape != null, true)
+assert_eq(as_shape.area(), 3.14159 * 2.0 * 2.0)
+
+// 测试 6: as face 类型转换 - 不匹配时返回 null
+// ⚠ `42 as Shape` 这种"**字面量**标量 → face/容器"现在会被**编译期报错**（`[不可能收窄]` ✗，
+//   2026-09-28 由警告升为错误 ✓）⇒ 改由 `any` 中转：运行期语义完全一样（不匹配 ⇒ null ✓），
+//   但不再触发编译期诊断 ✓（"先经 any 中转"正是该诊断给出的建议写法 ✓）
+func any_42(): any { return 42 }
+var not_shape = any_42() as Shape
+assert_eq(not_shape, null)
+
+// 测试 7: as 与 is 配合使用
+func describe(Shape s) {
+    var c = s as Circle
+    if c != null {
+        return "Circle radius=" + _str(c._radius)
+    }
+    var r = s as Rect
+    if r != null {
+        return "Rect " + _str(r._width) + "x" + _str(r._height)
+    }
+    return "Unknown shape"
+}
+
+// ⚠ 2026-10-07：`_str(float)` 的口径统一为「最短往返 + 整数值补 .0」后，
+//   这里由 "1" / "1x1" 变成 "1.0" / "1.0x1.0"。
+//   原因：_str 旧实现是 "%.6g"（1.0 => "1"、3.141592653589793 => "3.14159" 丢精度），
+//   与 print(1.0) / "a=" + 1.0 / JSON 的输出不一致。现在四处同口径。
+assert_eq(describe(new Circle()), "Circle radius=1.0")
+assert_eq(describe(new Rect()), "Rect 1.0x1.0")
+
+// 测试 8: as null 值转换
+var n = null as int
+assert_eq(n, null)
+
+print("test_as_cast passed")

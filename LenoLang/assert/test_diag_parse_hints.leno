@@ -1,0 +1,1539 @@
+// test_diag_parse_hints.leno —— 解析期"指不出真因"的一批诊断（2026-11-07）
+//
+// 每个用例都是实测"报错完全看不出病因"或"零诊断"的场景：
+//   ① `main(int x)` 带参数 ⇒ 此前报「期望表达式」+「期望 ')'」两条，看不出 main 不能有参数
+//   ② `main() -> int`（Rust 风格）⇒ 此前落到表达式解析，级联一串
+//   ③ `func f() -> int` ⇒ 此前连刷 5 条级联（期望 '{' / 期望表达式 / 字典解构…）
+//   ④ `case` 落在 switch 外 ⇒ 此前只报「期望表达式」
+//   ⑤ `default` 落在 switch 外 ⇒ 同上
+//   ⑥ 跨语言关键字 class / interface / fn / pub / match ⇒ 此前落到表达式解析
+//   ⑦ `nil` / `raise` ⇒ 此前只报「未定义的变量」，看不出该写 null / throw
+//   ⑧ `x := 1`（Go 风格）⇒ 此前报「期望表达式」，列号指向 '='
+//   ⑨ `# 注释`（Python 风格）⇒ 此前只提"颜色字面量"，不提注释写法
+//   ⑩ 区间 case 部分重叠 ⇒ 此前零诊断（后一个分支部分不可达）
+//
+// 另含三条防误报：`main(1)` 作为普通调用仍按"参数过多"报；互不重叠的区间不得报；
+// 单行 `//` 注释照常工作。
+
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+
+// 尾置 `=>` 绑定没有可绑定的类型检查：定向报错（不再说"缺大括号"）
+func check_bind_diag(string work) {
+    var bindCheckFile = dirs.join(work, "bind_no_check.leno")
+    files.write(bindCheckFile, @"main() {
+    var flag = true
+    if flag and 1 > 0 => v { print(_str(v)) }
+}
+")
+    ce.expect_no_warning(
+        ce.expect_error(bindCheckFile, "`=>` 绑定条件里没有 is 检查 => 定向报错",
+            "`=>` 绑定要求条件里至少有一个", 3),
+        "`=>` 绑定条件里没有 is 检查", "if 语句体必须用大括号")
+
+    bindCheckFile = dirs.join(work, "bind_or_check.leno")
+    files.write(bindCheckFile, @"main() {
+    var x = ""s""
+    if x is int or x is string => v { print(_str(v)) }
+}
+")
+    ce.expect_error(bindCheckFile, "`=>` 绑定在 or 条件上 => 定向报错",
+        "`=>` 绑定要求条件里至少有一个", 3)
+}
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_diag_parse_hints")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    // ---- ① main 带参数：语义层点名（解析层不再放弃）----
+    var mainParams = dirs.join(work, "main_params.leno")
+    files.write(mainParams, @"main(int x) {
+    print(""x\n"")
+}
+")
+    ce.expect_error(mainParams, "main 带参数 => 明确指出不能有参数",
+        "入口函数 main 不能有参数", 1)
+
+    // ---- ② main() -> int：定向报错并继续解析（不再级联）----
+    var mainArrow = dirs.join(work, "main_arrow.leno")
+    files.write(mainArrow, @"main() -> int {
+    return 0
+}
+")
+    ce.expect_error(mainArrow, "main() -> int => 指向 ':' 写法",
+        "返回类型写在 ':' 后面", 1)
+
+    // ---- ③ 普通函数 -> 返回类型：一条定向错误，不再刷 5 条级联 ----
+    var funcArrow = dirs.join(work, "func_arrow.leno")
+    files.write(funcArrow, @"func f() -> int { return 1 }
+main() { print(_str(f())) }
+")
+    var outArrow = ce.expect_error(funcArrow, "func f() -> int => 定向报错",
+        "返回类型写在 ':' 后面", 1)
+    ce.expect_no_warning(outArrow, "-> 用例", "字典解构期望键名")
+
+    // ---- ④ case 落在 switch 外：定向报错并整块跳过 ----
+    var caseOutside = dirs.join(work, "case_outside.leno")
+    files.write(caseOutside, @"main() {
+    case 1 { print(""x"") }
+}
+")
+    ce.expect_error(caseOutside, "case 在 switch 外 => 定向报错",
+        "`case` 只能写在 switch 语句内部", 2)
+
+    // ---- ⑤ default 落在 switch 外 ----
+    var defaultOutside = dirs.join(work, "default_outside.leno")
+    files.write(defaultOutside, @"main() {
+    default { print(""x"") }
+}
+")
+    ce.expect_error(defaultOutside, "default 在 switch 外 => 定向报错",
+        "`default` 只能写在 switch 语句内部", 2)
+
+    // ---- ⑥ 跨语言关键字：一句点名 + 直接给 Leno 写法 ----
+    var classFile = dirs.join(work, "kw_class.leno")
+    files.write(classFile, @"class P { }
+main() { }
+")
+    ce.expect_error(classFile, "class 关键字 => 指向 struct",
+        "没有 `class`", 1)
+
+    var interfaceFile = dirs.join(work, "kw_interface.leno")
+    files.write(interfaceFile, @"interface F { }
+main() { }
+")
+    ce.expect_error(interfaceFile, "interface 关键字 => 指向 face",
+        "没有 `interface`", 1)
+
+    var fnFile = dirs.join(work, "kw_fn.leno")
+    files.write(fnFile, @"fn f(): int { return 1 }
+main() { }
+")
+    ce.expect_error(fnFile, "fn 关键字 => 指向 func", "没有 `fn`", 1)
+
+    var pubFile = dirs.join(work, "kw_pub.leno")
+    files.write(pubFile, @"pub func f(): int { return 1 }
+main() { }
+")
+    ce.expect_error(pubFile, "pub 关键字 => 指向 export / pri", "没有 `pub`", 1)
+
+    var matchFile = dirs.join(work, "kw_match.leno")
+    files.write(matchFile, @"main() {
+    var x = 1
+    match x { }
+}
+")
+    ce.expect_error(matchFile, "match 关键字 => 指向 switch", "没有 `match`", 3)
+
+    // ---- ⑦ nil / raise：未定义变量旁边给正确写法 ----
+    var nilFile = dirs.join(work, "expr_nil.leno")
+    files.write(nilFile, @"main() {
+    var a = nil
+    print(_str(a))
+}
+")
+    ce.expect_error(nilFile, "nil => 提示改 null",
+        "空值字面量是 **`null`**", 2)
+
+    var raiseFile = dirs.join(work, "stmt_raise.leno")
+    files.write(raiseFile, @"main() {
+    raise ""boom""
+}
+")
+    ce.expect_error(raiseFile, "raise => 提示改 throw",
+        "抛异常用 **`throw 表达式`**", 2)
+
+    // ---- ⑧ :=（Go 风格）----
+    var walrusFile = dirs.join(work, "stmt_walrus.leno")
+    files.write(walrusFile, @"main() {
+    x := 1
+    print(_str(x))
+}
+")
+    ce.expect_error(walrusFile, "x := 1 => 定向报错",
+        "没有 `:=`", 2)
+
+    // ---- ⑨ # 注释（Python 风格）----
+    var hashFile = dirs.join(work, "comment_hash.leno")
+    files.write(hashFile, @"# 注释
+main() { print(""x"") }
+")
+    ce.expect_error(hashFile, "# 注释 => 提示用 //",
+        "注释写 `//`", 1)
+
+    // ---- ⑩ 区间 case 部分重叠：警告（后一个分支部分不可达）----
+    var overlapFile = dirs.join(work, "range_overlap.leno")
+    files.write(overlapFile, @"main() {
+    var x = 5
+    switch x {
+        case 1:4 { print(""a"") }
+        case 3:6 { print(""b"") }
+        default { print(""c"") }
+    }
+}
+")
+    ce.expect_warning(overlapFile, "区间 1:4 与 3:6 重叠 => 警告",
+        "与第 4 行的区间重叠", 5)
+
+    // ---- ⑩b 防误报：互不重叠的区间不得报 ----
+    var noOverlap = dirs.join(work, "range_no_overlap.leno")
+    files.write(noOverlap, @"main() {
+    var x = 6
+    switch x {
+        case 1:3 { print(""a"") }
+        case 5:7 { print(""b"") }
+        default { print(""c"") }
+    }
+}
+")
+    var outNoOverlap = ce.expect_ok(noOverlap, "互不重叠的区间（防误报）", "b")
+    ce.expect_no_warning(outNoOverlap, "互不重叠的区间", "区间重叠")
+
+    // ---- ⑪ 防误报：`main(1)` 作为普通调用 ⇒ 仍报参数数量，不误判成入口定义 ----
+    var mainCall = dirs.join(work, "main_call.leno")
+    files.write(mainCall, @"func g(): int {
+    main(1)
+    return 0
+}
+main() { print(_str(g())) }
+")
+    ce.expect_error(mainCall, "main(1) 普通调用 => 参数过多",
+        "main 参数数量过多", 2)
+
+    // ---- ⑫ if / while / for / switch 漏写条件或表达式：一条定向错误，不再级联 ----
+    var ifNoCond = dirs.join(work, "if_no_cond.leno")
+    files.write(ifNoCond, @"main() {
+    if { print(""x"") }
+}
+")
+    var outIf = ce.expect_error(ifNoCond, "if 漏写条件 => 定向报错",
+        "if 后面必须跟条件表达式", 2)
+    ce.expect_no_warning(outIf, "if 漏写条件", "期望 ':'")
+
+    var whileNoCond = dirs.join(work, "while_no_cond.leno")
+    files.write(whileNoCond, @"main() {
+    while { print(""x"") }
+}
+")
+    var outWhile = ce.expect_error(whileNoCond, "while 漏写条件 => 定向报错",
+        "while 后面必须跟条件表达式", 2)
+    ce.expect_no_warning(outWhile, "while 漏写条件", "期望 ':'")
+
+    var forNoRange = dirs.join(work, "for_no_range.leno")
+    files.write(forNoRange, @"main() {
+    for { print(""x"") }
+}
+")
+    ce.expect_error(forNoRange, "for 漏写范围 => 定向报错",
+        "for 后面必须跟范围或容器表达式", 2)
+
+    var switchNoExpr = dirs.join(work, "switch_no_expr.leno")
+    files.write(switchNoExpr, @"main() {
+    switch { case 1 { } }
+}
+")
+    var outSwitch = ce.expect_error(switchNoExpr, "switch 漏写表达式 => 定向报错",
+        "switch 后面必须跟要匹配的表达式", 2)
+    ce.expect_no_warning(outSwitch, "switch 漏写表达式", "字典键必须是字符串")
+
+    // ---- ⑬ 类型别名循环引用：此前 `alias A = Array[A]` 一旦被使用就**栈溢出核心转储** ----
+    var aliasSelf = dirs.join(work, "alias_self_cycle.leno")
+    files.write(aliasSelf, @"alias A = Array[A]
+main() {
+    A a = []
+    print(_str(a.len()))
+}
+")
+    ce.expect_error(aliasSelf, "别名直接自引用 => 报循环引用（不再崩溃）",
+        "存在循环引用", 3)
+
+    var aliasIndirect = dirs.join(work, "alias_indirect_cycle.leno")
+    files.write(aliasIndirect, @"alias A = B
+alias B = A
+main() {
+    A a = null
+    print(_str(a))
+}
+")
+    ce.expect_error(aliasIndirect, "别名间接循环 => 报循环引用",
+        "存在循环引用", 4)
+
+    // ⑬b 防误报：正常的多级别名链必须照常工作
+    var aliasChain = dirs.join(work, "alias_chain.leno")
+    files.write(aliasChain, @"alias B = int
+alias A = B
+main() {
+    A x = 7
+    print(_str(x))
+}
+")
+    ce.expect_ok(aliasChain, "多级别名链（防误报）", "7")
+
+    // ---- ⑭ export 写在函数体内：此前**静默生效**（用户以为导出了）----
+    var exportInFunc = dirs.join(work, "export_in_func.leno")
+    files.write(exportInFunc, @"main() {
+    export var x = 1
+    print(_str(x))
+}
+")
+    ce.expect_error(exportInFunc, "函数体内写 export => 报只能写在模块顶层",
+        "export 只能写在模块顶层", 2)
+
+    // ---- ⑮ 数字末尾的小数点（`1.`）：此前解析成"在 int 上调方法"，报一堆误导错误 ----
+    var trailingDot = dirs.join(work, "trailing_dot.leno")
+    files.write(trailingDot, @"main() {
+    var x = 1.
+    print(_str(x))
+}
+")
+    var outDot = ce.expect_error(trailingDot, "数字末尾小数点 => 定向报错",
+        "小数点后面必须跟数字", 2)
+    ce.expect_no_warning(outDot, "数字末尾小数点", "没有方法 'print'")
+
+    // ---- ⑯ 字面量除零：运行期必报，编译期先提醒（变量/表达式不猜）----
+    // 放在**不会执行的分支**里：只验编译期警告，不触发真的除零（否则子进程 exit≠0）
+    var divZero = dirs.join(work, "div_zero.leno")
+    files.write(divZero, @"func f(int z): int {
+    if z == 0 { return 1 / 0 }
+    return z
+}
+main() { print(_str(f(2))) }
+")
+    ce.expect_warning(divZero, "1 / 0 => 字面量除零警告", "字面量 0", 2)
+
+    var modZero = dirs.join(work, "mod_zero.leno")
+    files.write(modZero, @"func f(int z): int {
+    if z == 0 { return 7 % 0 }
+    return z
+}
+main() { print(_str(f(2))) }
+")
+    ce.expect_warning(modZero, "7 % 0 => 字面量除零警告", "字面量 0", 2)
+
+    // ⑯b 防误报：非零除数 / 变量除数都不得报
+    var divOk = dirs.join(work, "div_ok.leno")
+    files.write(divOk, @"main() {
+    var z = 2
+    var a = 10 / z
+    var b = 10 / 2
+    print(_str(a + b))
+}
+")
+    var outDivOk = ce.expect_ok(divOk, "非零/变量除数（防误报）", "10")
+    ce.expect_no_warning(outDivOk, "非零/变量除数", "字面量 0")
+
+    // ---- ⑰ 缺值类：每处只报一条定向错误（不再级联 2~4 条）----
+    var dictNoValue = dirs.join(work, "dict_no_value.leno")
+    files.write(dictNoValue, @"main() {
+    var d = {""a"": }
+    print(_str(d))
+}
+")
+    var outDictVal = ce.expect_error(dictNoValue, "字典缺值 => 一条定向错误",
+        "字典的值不能为空", 2)
+    ce.expect_no_warning(outDictVal, "字典缺值", "期望 ',' 或 '}'")
+
+    var dictNoColon = dirs.join(work, "dict_no_colon.leno")
+    files.write(dictNoColon, @"main() {
+    var d = {""a"" 1}
+    print(_str(d))
+}
+")
+    var outDictColon = ce.expect_error(dictNoColon, "字典缺冒号 => 一条定向错误",
+        "字典键后面必须跟 ':'", 2)
+    ce.expect_no_warning(outDictColon, "字典缺冒号", "声明语句后期望换行")
+
+    var callEmpty = dirs.join(work, "call_empty.leno")
+    files.write(callEmpty, @"func f(int a, int b): int { return a + b }
+main() { print(_str(f(, 2))) }
+")
+    var outCallEmpty = ce.expect_error(callEmpty, "空实参 => 一条定向错误",
+        "实参不能为空", 2)
+    ce.expect_no_warning(outCallEmpty, "空实参", "期望 ')'")
+
+    var arrayEmpty = dirs.join(work, "array_empty.leno")
+    files.write(arrayEmpty, @"main() {
+    var a = [1,,2]
+    print(_str(a))
+}
+")
+    var outArrayEmpty = ce.expect_error(arrayEmpty, "空数组元素 => 一条定向错误",
+        "数组元素不能为空", 2)
+    ce.expect_no_warning(outArrayEmpty, "空数组元素", "期望 ',' 或 ']'")
+
+    var newNoValue = dirs.join(work, "new_no_value.leno")
+    files.write(newNoValue, @"struct P { int x = 1 }
+main() {
+    var p = new P(x = , y = 2)
+    print(_str(p.x))
+}
+")
+    var outNewVal = ce.expect_error(newNoValue, "构造缺字段值 => 一条定向错误",
+        "字段 'x' 的初始值不能为空", 3)
+    ce.expect_no_warning(outNewVal, "构造缺字段值", "期望 ')'")
+
+    var defaultNoValue = dirs.join(work, "default_no_value.leno")
+    files.write(defaultNoValue, @"func f(int a = ): int { return a }
+main() { print(_str(f())) }
+")
+    var outDefVal = ce.expect_error(defaultNoValue, "参数默认值缺失 => 一条定向错误",
+        "参数 'a' 的默认值不能为空", 1)
+    ce.expect_no_warning(outDefVal, "参数默认值缺失", "期望 ')'")
+
+    // ⑰b 防误报：尾随逗号照旧合法
+    var trailingComma = dirs.join(work, "trailing_comma_ok.leno")
+    files.write(trailingComma, @"func f(int a, int b): int { return a + b }
+main() {
+    var d = {""a"": 1, }
+    var a = [1, 2, ]
+    print(_str(d[""a""]) + _str(a.len()) + _str(f(1, 2, )))
+}
+")
+    ce.expect_ok(trailingComma, "尾随逗号（防误报）", "123")
+
+    // ---- ⑱ 负数移位：运行期必报，编译期先提醒（变量移位量不猜）----
+    var negShift = dirs.join(work, "neg_shift.leno")
+    files.write(negShift, @"func f(int z): int {
+    if z == 0 { return 1 << -1 }
+    return z
+}
+main() { print(_str(f(2))) }
+")
+    ce.expect_warning(negShift, "1 << -1 => 负数移位警告", "移位量是负数", 2)
+
+    var shiftOk = dirs.join(work, "shift_ok.leno")
+    files.write(shiftOk, @"main() {
+    var k = 2
+    print(_str(1 << k))
+}
+")
+    var outShiftOk = ce.expect_ok(shiftOk, "变量移位量（防误报）", "4")
+    ce.expect_no_warning(outShiftOk, "变量移位量", "移位量是负数")
+
+    // ---- ⑲ 注解多参数：指向"要写成字符串数组"（旧文案只有「期望 ')'」）----
+    var annoMulti = dirs.join(work, "anno_multi.leno")
+    files.write(annoMulti, @"@optkeys(""a"", ""b"")
+struct P {
+    int a = 1
+}
+main() { print(_str(new P().a)) }
+")
+    ce.expect_error(annoMulti, "注解多参数 => 指向数组写法",
+        "注解只接受**一个**参数", 1)
+
+    // ⑲b 正确写法（字符串数组）照常可用 —— @optkeys 挂在**函数**上（它描述调用的可选键 ✓）
+    var annoOk = dirs.join(work, "anno_ok.leno")
+    files.write(annoOk, @"@optkeys([""a""])
+func f(int a = 1): int {
+    return a
+}
+main() { print(_str(f(a = 2))) }
+")
+    ce.expect_ok(annoOk, "注解字符串数组（防误报）", "2")
+
+    // ---- ⑳ face 方法参数类型必须与 impl 一致（此前只比个数，类型不符静默通过）----
+    var faceParam = dirs.join(work, "face_param_mismatch.leno")
+    files.write(faceParam, @"face F { func m(int x): int }
+struct S impl F {
+    func m(string x): int { return 1 }
+}
+main() { }
+")
+    ce.expect_error(faceParam, "face 参数类型不匹配 => 编译期报错",
+        "第 1 个参数类型与 face 'F' 不匹配", 2)
+
+    // ⑳b 防误报：参数类型一致的 impl 照常可用
+    var faceParamOk = dirs.join(work, "face_param_ok.leno")
+    files.write(faceParamOk, @"face F { func m(int x): int }
+struct S impl F {
+    func m(int x): int { return x + 1 }
+}
+main() {
+    F f = new S()
+    print(_str(f.m(5)))
+}
+")
+    ce.expect_ok(faceParamOk, "face 参数类型一致（防误报）", "6")
+
+    // ---- ㉑ 泛型约束必须在**调用点**校验：int/string 不实现 face 时此前静默通过 ----
+    var constraintBad = dirs.join(work, "constraint_bad.leno")
+    files.write(constraintBad, @"face Comparable { func cmp(): int }
+struct N impl Comparable { func cmp(): int { return 1 } }
+func useIt[T: Comparable](T x): int { return x.cmp() }
+main() {
+    print(_str(useIt(42)))
+}
+")
+    ce.expect_error(constraintBad, "约束 T: Face 传 int => 编译期报错",
+        "类型 'int' 不满足约束 'Comparable'", 5)
+
+    // ㉑b 防误报：显式 impl 了 face 的 struct 照常可用
+    var constraintOk = dirs.join(work, "constraint_ok.leno")
+    files.write(constraintOk, @"face Comparable { func cmp(): int }
+struct N impl Comparable { func cmp(): int { return 1 } }
+func useIt[T: Comparable](T x): int { return x.cmp() }
+main() {
+    print(_str(useIt(new N())))
+}
+")
+    ce.expect_ok(constraintOk, "约束 T: Face 合规（防误报）", "1")
+
+    // ---- ㉒ impl 的 face 方法不能声明为 pri（此前通过 face 调用照样能进）----
+    var priFaceMethod = dirs.join(work, "pri_face_method.leno")
+    files.write(priFaceMethod, @"face F { func m(): int }
+struct S impl F {
+    pri func m(): int { return 1 }
+}
+main() { }
+")
+    ce.expect_error(priFaceMethod, "impl 的 face 方法标 pri => 报错",
+        "不能声明为 pri", 2)
+
+    // ---- ㉓ 泛型类型参数写错：一条定向错误（不再刷「期望变量名」等级联）----
+    var arrArity = dirs.join(work, "array_arity.leno")
+    files.write(arrArity, @"main() {
+    Array[int, int] a = [1]
+    print(_str(a.len()))
+}
+")
+    var outArrArity = ce.expect_error(arrArity, "Array 多写类型参数 => 一条错误",
+        "期望 ']' 结束 Array 类型", 2)
+    ce.expect_no_warning(outArrArity, "Array 多写类型参数", "期望变量名")
+
+    var dictArity = dirs.join(work, "dict_arity.leno")
+    files.write(dictArity, @"main() {
+    Dict[string] d = {""a"": 1}
+    print(_str(d.len()))
+}
+")
+    var outDictArity = ce.expect_error(dictArity, "Dict 少写类型参数 => 一条错误",
+        "Dict 类型需要两个参数", 2)
+    ce.expect_no_warning(outDictArity, "Dict 少写类型参数", "期望变量名")
+
+    var arrEmpty = dirs.join(work, "array_empty_arg.leno")
+    files.write(arrEmpty, @"main() {
+    Array[] a = []
+    print(_str(a.len()))
+}
+")
+    var outArrEmpty = ce.expect_error(arrEmpty, "Array 空类型参数 => 一条错误",
+        "Array 元素类型解析失败", 2)
+    ce.expect_no_warning(outArrEmpty, "Array 空类型参数", "期望变量名")
+
+    var ptrArity = dirs.join(work, "ptr_arity.leno")
+    files.write(ptrArity, @"main() {
+    Ptr[int, int] p = null
+    print(""x"")
+}
+")
+    var outPtrArity = ce.expect_error(ptrArity, "Ptr 多写类型参数 => 一条错误",
+        "期望 ']' 结束 Ptr 类型", 2)
+    ce.expect_no_warning(outPtrArity, "Ptr 多写类型参数", "期望变量名")
+
+    // ---- ㉔ 泛型 struct 实例化的约束校验（此前 `new B[int]` 零诊断）----
+    var structConstraint = dirs.join(work, "struct_constraint_bad.leno")
+    files.write(structConstraint, @"face C { func m(): int }
+struct B[T: C] { T v }
+main() {
+    var b = new B[int](v = 1)
+    print(_str(b.v))
+}
+")
+    ce.expect_error(structConstraint, "new B[int] 违反 T: C 约束 => 编译期报错",
+        "不满足约束 'C'", 4)
+
+    // ㉔b 防误报：显式 impl 该 face 的 struct 可以实例化
+    var structConstraintOk = dirs.join(work, "struct_constraint_ok.leno")
+    files.write(structConstraintOk, @"face C { func m(): int }
+struct G impl C { func m(): int { return 1 } }
+struct B[T: C] { T v }
+main() {
+    var b = new B[G](v = new G())
+    print(_str(b.v.m()))
+}
+")
+    ce.expect_ok(structConstraintOk, "new B[G] 满足约束（防误报）", "1")
+
+    // ㉔c 跨模块：约束名随模块符号表传递，`new cm.B[int]` 同样要报
+    var cmod = dirs.join(work, "constraint_mod.leno")
+    files.write(cmod, @"export face C { func m(): int }
+export struct G impl C { func m(): int { return 1 } }
+export struct B[T: C] { T v }
+")
+    var crossBad = dirs.join(work, "struct_constraint_cross_bad.leno")
+    files.write(crossBad, @"import ""./constraint_mod.leno"" as cm
+main() {
+    var b = new cm.B[int](v = 1)
+    print(_str(b.v))
+}
+")
+    ce.expect_error(crossBad, "跨模块 new cm.B[int] 违反约束 => 报错",
+        "不满足约束 'C'", 3)
+
+    var crossOk = dirs.join(work, "struct_constraint_cross_ok.leno")
+    files.write(crossOk, @"import ""./constraint_mod.leno"" as cm
+use cm.G
+main() {
+    var b = new cm.B[G](v = new G())
+    print(""ok"")
+}
+")
+    ce.expect_ok(crossOk, "跨模块 new cm.B[G] 满足约束", "ok")
+
+    // ---- ㉕ catch / finally 落在 try 之外：此前只报「期望表达式」（catch 还连报两次）----
+    var catchOutside = dirs.join(work, "catch_outside.leno")
+    files.write(catchOutside, @"main() {
+    catch (e) { print(""x"") }
+}
+")
+    ce.expect_error(catchOutside, "catch 在 try 外 => 定向报错",
+        "`catch` 只能跟在 try 语句后面", 2)
+
+    var finallyOutside = dirs.join(work, "finally_outside.leno")
+    files.write(finallyOutside, @"main() {
+    finally { print(""x"") }
+}
+")
+    ce.expect_error(finallyOutside, "finally 在 try 外 => 定向报错",
+        "`finally` 只能跟在 try 语句后面", 2)
+
+    // ---- ㉖ `throw` 缺表达式：此前**静默**当成 `throw null`（运行期只打 "[错误] …: null"）----
+    var throwNoExpr = dirs.join(work, "throw_no_expr.leno")
+    files.write(throwNoExpr, @"main() {
+    throw
+    print(""x"")
+}
+")
+    ce.expect_error(throwNoExpr, "throw 缺表达式 => 定向报错",
+        "throw 后面必须跟要抛出的表达式", 2)
+
+    // ㉖b 防误报：正常的 try / catch / finally 与带表达式的 throw 必须照常工作
+    var tryOk = dirs.join(work, "try_throw_ok.leno")
+    files.write(tryOk, @"main() {
+    try {
+        throw ""boom""
+    } catch e {
+        print(e.msg)
+    } finally {
+        print(""done"")
+    }
+}
+")
+    ce.expect_ok(tryOk, "try/catch/finally + throw 表达式（防误报）", "boom")
+
+    // ---- ㉗ `struct P { int x, int y }` / cstruct 逗号分隔：此前只报「期望字段名」---
+    var structComma = dirs.join(work, "struct_comma_type.leno")
+    files.write(structComma, @"struct P { int x, int y }
+main() {
+    var p = new P(x = 1, y = 2)
+    print(_str(p.x + p.y))
+}
+")
+    var outStructComma = ce.expect_error(structComma, "struct 逗号后又写类型 => 定向报错",
+        "逗号后", 1)
+    ce.expect_no_warning(outStructComma, "struct 逗号后又写类型", "期望 '}' 结束 struct 定义")
+
+    var cstructComma = dirs.join(work, "cstruct_comma.leno")
+    files.write(cstructComma, @"cstruct C { int x, int y }
+main() {
+    C c = C.malloc()
+    print(_str(c.x))
+}
+")
+    ce.expect_error(cstructComma, "cstruct 逗号分隔 => 定向报错",
+        "cstruct 字段不支持逗号分隔", 1)
+
+    // ㉗b 防误报：合法的 `int x, y`（共用类型）必须照常可用
+    var commaNames = dirs.join(work, "struct_comma_names.leno")
+    files.write(commaNames, @"struct P { int x = 1, y = 2 }
+main() {
+    var p = new P()
+    print(_str(p.x + p.y))
+}
+")
+    ce.expect_ok(commaNames, "int x, y 共用类型（防误报）", "3")
+
+    // ---- ㉘ `export export func`：此前先报一条不相干的「期望类型…」----
+    var exportTwice = dirs.join(work, "export_twice.leno")
+    files.write(exportTwice, @"export export func f(): int { return 1 }
+main() { print(_str(f())) }
+")
+    var outExportTwice = ce.expect_error(exportTwice, "export 重复 => 单条定向报错",
+        "export 重复了", 1)
+    ce.expect_no_warning(outExportTwice, "export 重复", "期望类型")
+
+    // ---- ㉙ `import "x" as` 漏写别名：此前把下一行的 main 当成别名，只报「期望表达式」----
+    var modFile = dirs.join(work, "alias_mod.leno")
+    files.write(modFile, @"export func hi(): int { return 1 }
+")
+    var importAs = dirs.join(work, "import_as_missing.leno")
+    files.write(importAs, @"import ""./alias_mod.leno"" as
+main() { print(""x"") }
+")
+    var outImportAs = ce.expect_error(importAs, "import as 漏写别名 => 定向报错",
+        "as 后期望别名", 2)
+    ce.expect_no_warning(outImportAs, "import as 漏写别名", "期望 ')'")
+
+    // ---- ㉚ `a[1:2:3]` 步长写法：此前只报「期望 ']'」+「期望 ')'」----
+    var sliceStep = dirs.join(work, "slice_step.leno")
+    files.write(sliceStep, @"main() {
+    Array[int] a = [1, 2, 3]
+    print(_str(a[1:2:3]))
+}
+")
+    var outSliceStep = ce.expect_error(sliceStep, "切片带第三个参数 => 定向报错",
+        "不支持第三个「步长」", 3)
+    ce.expect_no_warning(outSliceStep, "切片带第三个参数", "期望 ')'")
+
+    // ㉚b 防误报：start:end / [:end] / [start:] / [:] 四种合法写法照常可用
+    var sliceOk = dirs.join(work, "slice_ok.leno")
+    files.write(sliceOk, @"main() {
+    Array[int] a = [1, 2, 3, 4]
+    print(_str(a[1:3].len()) + _str(a[:2].len()) + _str(a[2:].len()) + _str(a[:].len()))
+}
+")
+    ce.expect_ok(sliceOk, "四种合法切片（防误报）", "3324")
+
+    // ---- ㉛ `for d as k, v {`（别的语言的遍历写法）：此前只报「循环体必须用大括号」----
+    var forAs = dirs.join(work, "for_as.leno")
+    files.write(forAs, @"main() {
+    Dict[string, int] d = {""a"": 1}
+    for d as k, v { print(k) }
+}
+")
+    ce.expect_error(forAs, "for ... as ... => 指向 to 写法",
+        "循环变量要用 `to` 引出", 3)
+
+    // ㉛b 防误报：正确的 `for 字典 to 键, 值` 照常可用
+    var forDictOk = dirs.join(work, "for_dict_ok.leno")
+    files.write(forDictOk, @"main() {
+    Dict[string, int] d = {""a"": 1, ""b"": 2}
+    for d to k, v { print(k + ""="" + _str(v)) }
+}
+")
+    ce.expect_ok(forDictOk, "字典 to 键, 值（防误报）", "a=1")
+
+    // ---- ㉜ use 写法错误：逗号分隔 / 漏写类型名 / 顶层 impl ----
+    var useComma = dirs.join(work, "use_comma.leno")
+    files.write(useComma, @"use strings, files
+main() { print(""x"") }
+")
+    var outUseComma = ce.expect_error(useComma, "use a, b => 定向报错",
+        "use 不支持逗号分隔", 1)
+    ce.expect_no_warning(outUseComma, "use a, b", "期望表达式")
+
+    var useDot = dirs.join(work, "use_dot_only.leno")
+    files.write(useDot, @"use strings.
+main() { print(""x"") }
+")
+    var outUseDot = ce.expect_error(useDot, "use strings. 漏写类型 => 定向报错",
+        "'.' 后面必须跟类型名", 2)
+    ce.expect_no_warning(outUseDot, "use strings.", "期望表达式")
+
+    var implOutside = dirs.join(work, "impl_outside.leno")
+    files.write(implOutside, @"face F { func m(): int }
+impl F for S { func m(): int { return 1 } }
+main() { print(""x"") }
+")
+    ce.expect_error(implOutside, "顶层 impl F for S => 指向 struct 头部写法",
+        "impl 写在 **struct 头部**", 2)
+
+    // ㉜b 防误报：正常 use 与 struct 头部 impl 照常可用
+    var useMod = dirs.join(work, "use_mod.leno")
+    files.write(useMod, @"export struct T { int v = 1 }
+")
+    var useOk = dirs.join(work, "use_ok.leno")
+    files.write(useOk, @"import ""./use_mod.leno"" as um
+use um.T
+main() {
+    T t = new T()
+    print(_str(t.v))
+}
+")
+    ce.expect_ok(useOk, "正常 use 写法（防误报）", "1")
+
+    var implOk = dirs.join(work, "impl_ok.leno")
+    files.write(implOk, @"face F { func m(): int }
+struct S impl F { func m(): int { return 1 } }
+main() {
+    F f = new S()
+    print(_str(f.m()))
+}
+")
+    ce.expect_ok(implOk, "struct 头部 impl（防误报）", "1")
+
+    // ---- ㉝ 定义函数漏写 func（`foo(x) { … }`）：此前报未定义函数 + 未定义变量 + return… ---- 
+    var noFunc = dirs.join(work, "missing_func_kw.leno")
+    files.write(noFunc, @"foo(x) {
+    return x
+}
+main() { print(_str(foo(1))) }
+")
+    var outNoFunc = ce.expect_error(noFunc, "漏写 func => 指向正确写法",
+        "定义函数要写 `func", 1)
+    ce.expect_no_warning(outNoFunc, "漏写 func", "未定义的变量")
+
+    // ㉝b 防误报：普通调用 + 后续独立代码块照常可用
+    var callThenBlock = dirs.join(work, "call_then_block.leno")
+    files.write(callThenBlock, @"func foo(): int { return 1 }
+main() {
+    var a = foo()
+    {
+        int b = a + 1
+        print(_str(b))
+    }
+}
+")
+    ce.expect_ok(callThenBlock, "调用后跟独立块（防误报）", "2")
+
+    // ---- ㉞ `new int(1)`（拿 new 造标量）：此前后面还刷 2 条级联 ----
+    var newScalar = dirs.join(work, "new_scalar.leno")
+    files.write(newScalar, @"main() {
+    var x = new int(1)
+    print(_str(x))
+}
+")
+    var outNewScalar = ce.expect_error(newScalar, "new 标量 => 定向报错",
+        "new 后面期望 struct 名称", 2)
+    ce.expect_no_warning(outNewScalar, "new 标量", "解构声明必须写形状")
+
+    // ---- ㉟ `int?? a` / cstruct 写方法 / clib 写 func：三条定向提示 ----
+    var optTwice = dirs.join(work, "optional_twice.leno")
+    files.write(optTwice, @"main() {
+    int?? a = null
+    print(_str(a))
+}
+")
+    ce.expect_error(optTwice, "可空标记写两次 => 定向报错",
+        "可空标记 '?' 只能写一次", 2)
+
+    var cstructFunc = dirs.join(work, "cstruct_func.leno")
+    files.write(cstructFunc, @"cstruct C {
+    func m(): int { return 1 }
+}
+main() { print(""x"") }
+")
+    var outCstructFunc = ce.expect_error(cstructFunc, "cstruct 写方法 => 单条报错",
+        "cstruct 不支持方法定义", 2)
+    ce.expect_no_warning(outCstructFunc, "cstruct 写方法", "期望表达式")
+
+    var clibFunc = dirs.join(work, "clib_func.leno")
+    files.write(clibFunc, @"clib Nope {
+    func f(): int
+}
+main() { print(""x"") }
+")
+    var outClibFunc = ce.expect_error(clibFunc, "clib 写 func => 指向 C 风格签名",
+        "C 风格签名", 2)
+    ce.expect_no_warning(outClibFunc, "clib 写 func", "期望变量名")
+
+    // ---- ㊱ struct 字段默认值类型不匹配：此前**零诊断**，实例里真的装着错类型的值 ----
+    var fieldDefaultBad = dirs.join(work, "field_default_bad.leno")
+    files.write(fieldDefaultBad, @"struct P { int x = ""a"" }
+main() {
+    var p = new P()
+    print(_str(p.x))
+}
+")
+    ce.expect_error(fieldDefaultBad, "字段默认值类型错 => 编译期报错",
+        "默认值类型不匹配", 1)
+
+    // ㊱b 防误报：常见合法默认值（0 / null / 浮点 / 空容器 / 枚举成员）都不得报
+    var fieldDefaultOk = dirs.join(work, "field_default_ok.leno")
+    files.write(fieldDefaultOk, @"enum E { A = 1; B = 2 }
+struct P {
+    int a = 0
+    int? b = null
+    float c = 1
+    string s = """"
+    bool t = true
+    Array[int] arr = []
+    Dict[string, int] dd = {}
+    E e = E.A
+}
+main() {
+    var p = new P()
+    print(_str(p.a + p.c))
+}
+")
+    ce.expect_ok(fieldDefaultOk, "合法字段默认值（防误报）", "1")
+
+    // ㊱c 历史写法 `string tag = 0`：降为**警告**（不打断编译），并给出正确字面量
+    var fieldDefaultNum = dirs.join(work, "field_default_num.leno")
+    files.write(fieldDefaultNum, @"struct P { string tag = 0 }
+main() { print(""ok"") }
+")
+    ce.expect_warning(fieldDefaultNum, "string 字段 = 0 => 警告",
+        "默认值类型不匹配", 1)
+
+    // ---- ㊲ `case 1: { … }` / `default: { … }`（C/Java 风格冒号）----
+    var caseColon = dirs.join(work, "case_colon.leno")
+    files.write(caseColon, @"main() {
+    switch 1 {
+        case 1: { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    var outCaseColon = ce.expect_error(caseColon, "case 后写冒号 => 定向报错",
+        "case 的语句体不要写冒号", 3)
+    ce.expect_no_warning(outCaseColon, "case 后写冒号", "字典键后面必须跟")
+
+    var defaultColon = dirs.join(work, "default_colon.leno")
+    files.write(defaultColon, @"main() {
+    switch 1 {
+        case 1 { print(""a"") }
+        default: { print(""b"") }
+    }
+}
+")
+    ce.expect_error(defaultColon, "default 后写冒号 => 定向报错",
+        "default 的语句体不要写冒号", 4)
+
+    // ---- ㊳ 孤立的 else / eif（没有可衔接的 if）----
+    var elseAlone = dirs.join(work, "else_alone.leno")
+    files.write(elseAlone, @"main() {
+    else { print(""x"") }
+}
+")
+    ce.expect_error(elseAlone, "孤立 else => 定向报错",
+        "`else` 只能跟在", 2)
+
+    var eifAlone = dirs.join(work, "eif_alone.leno")
+    files.write(eifAlone, @"main() {
+    eif true { print(""x"") }
+}
+")
+    ce.expect_error(eifAlone, "孤立 eif => 定向报错（此前静默执行）",
+        "`eif` 只能跟在", 2)
+
+    // ㊳b 防误报：正常的 if / eif / else 链与区间 case 照常可用
+    var ifChainOk = dirs.join(work, "if_chain_ok.leno")
+    files.write(ifChainOk, @"main() {
+    var x = 2
+    var out = """"
+    if x == 1 { out = out + ""a"" } eif x == 2 { out = out + ""b"" } else { out = out + ""c"" }
+    switch x {
+        case 1:3 { out = out + ""r"" }
+        default { out = out + ""d"" }
+    }
+    print(out)
+}
+")
+    ce.expect_ok(ifChainOk, "if 链 + 区间 case（防误报）", "br")
+
+    // ---- ㊴ `case is int => { … }`（=> 后漏写绑定变量）：此前还级联 default/期望表达式 ----
+    var guardNoVar = dirs.join(work, "guard_no_var.leno")
+    files.write(guardNoVar, @"main() {
+    var x = 1
+    switch x {
+        case is int => { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    var outGuardNoVar = ce.expect_error(guardNoVar, "=> 后漏写绑定变量 => 单条报错",
+        "期望标识符作为绑定变量名", 4)
+    ce.expect_no_warning(outGuardNoVar, "=> 后漏写绑定变量", "default` 只能写在 switch")
+
+    // ---- ㊵ @optkeys 参数/挂载位置校验 + cstruct 非法字段类型给出可用类型 ----
+    var annoBadArg = dirs.join(work, "anno_bad_arg.leno")
+    files.write(annoBadArg, @"@optkeys(1)
+func f(): int { return 1 }
+main() { print(_str(f())) }
+")
+    ce.expect_error(annoBadArg, "@optkeys 参数是数字 => 报错（此前静默）",
+        "参数必须是字符串数组", 1)
+
+    var annoOnVar = dirs.join(work, "anno_on_var.leno")
+    files.write(annoOnVar, @"@optkeys([""w""])
+var x = 1
+main() { print(_str(x)) }
+")
+    ce.expect_error(annoOnVar, "@optkeys 挂在 var 上 => 报错（此前静默）",
+        "只能挂在函数上", 0)
+
+    var cstructBad = dirs.join(work, "cstruct_bad_type.leno")
+    files.write(cstructBad, @"cstruct C {
+    int x
+}
+main() { print(""x"") }
+")
+    ce.expect_error(cstructBad, "cstruct 用 int => 提示可用 C 布局类型",
+        "请用 i8/i16/i32/i64", 1)
+
+    // ---- ㊶ 跨语言的构造/析构方法名：`func new(...)` / `__init__` / `__del__` ----
+    var ctorNew = dirs.join(work, "ctor_new.leno")
+    files.write(ctorNew, @"struct P {
+    int x = 1
+    func new(int v) { x = v }
+}
+main() {
+    var p = new P()
+    print(_str(p.x))
+}
+")
+    var outCtorNew = ce.expect_error(ctorNew, "func new(...) => 指向同名无参方法",
+        "与 struct 同名、且不能有参数", 3)
+    ce.expect_no_warning(outCtorNew, "func new(...)", "期望表达式")
+
+    var ctorPy = dirs.join(work, "ctor_py.leno")
+    files.write(ctorPy, @"struct P {
+    int x = 1
+    func __init__(int v) { x = v }
+}
+main() { print(""x"") }
+")
+    ce.expect_error(ctorPy, "__init__ => 指向同名无参方法",
+        "不是 `func __init__(...)`", 3)
+
+    var dtorPy = dirs.join(work, "dtor_py.leno")
+    files.write(dtorPy, @"struct P {
+    int x = 1
+    func __del__() { print(""bye"") }
+}
+main() { print(""x"") }
+")
+    ce.expect_error(dtorPy, "__del__ => 指向 func ~P()",
+        "析构函数写 `func ~P()", 3)
+
+    // ---- ㊷ 插值/format 的转换符 vs 实参类型、空插值、Dict 方法键类型 ----
+    var fmtBad = dirs.join(work, "fmt_type_bad.leno")
+    files.write(fmtBad, @"main() {
+    var s = ""abc""
+    print($""v={s:d}"")
+}
+")
+    ce.expect_warning(fmtBad, "字符串用 :d => 提醒运行期会输出 <type_error>",
+        "格式说明符", 3)
+
+    var fmtOk = dirs.join(work, "fmt_type_ok.leno")
+    files.write(fmtOk, @"main() {
+    var n = 42
+    var f = 3.14
+    var s = ""hi""
+    print($""{n:d}|{n:x}|{f:.2f}|{s}|{s:s}"")
+}
+")
+    var outFmtOk = ce.expect_ok(fmtOk, "数值/字符串的匹配转换符（防误报）", "42")
+    ce.expect_no_warning(outFmtOk, "匹配转换符", "格式说明符")
+
+    var emptyInterp = dirs.join(work, "empty_interp.leno")
+    files.write(emptyInterp, @"main() {
+    print($""x{}y"")
+}
+")
+    var outEmptyInterp = ce.expect_error(emptyInterp, "空插值 => 单条定向报错",
+        "插值表达式不能为空", 2)
+    ce.expect_no_warning(outEmptyInterp, "空插值", "期望 '}'")
+
+    var dictKey = dirs.join(work, "dict_key_type.leno")
+    files.write(dictKey, @"main() {
+    Dict[string, int] d = {""a"": 1}
+    print(_str(d.has(1)))
+}
+")
+    ce.expect_warning(dictKey, "Dict[string,int].has(1) => 提醒键类型不匹配",
+        "键类型不匹配", 3)
+
+    // ★ 2026-11-11：**语句位置**的 Dict 方法调用也要查键类型
+    //   （此前只有表达式位置 —— `d.set(1, 2)` 作为语句静默写进去，之后再也查不到）
+    var dictSetStmt = dirs.join(work, "dict_key_set_stmt.leno")
+    files.write(dictSetStmt, @"main() {
+    Dict[string, int] d = {}
+    d.set(1, 2)
+    d.remove(1)
+    print(_str(d.len()))
+}
+")
+    ce.expect_warning(dictSetStmt, "语句位置 d.set(1,2) => 提醒键类型不匹配",
+        "方法 'set' 的键类型不匹配", 3)
+
+    var dictSetOk = dirs.join(work, "dict_key_set_ok.leno")
+    files.write(dictSetOk, @"main() {
+    Dict[string, int] d = {}
+    d.set(""a"", 1)
+    print(_str(d.len()))
+}
+")
+    var outDictSetOk = ce.expect_ok(dictSetOk, "语句位置 set 键类型匹配（防误报）", "1")
+    ce.expect_no_warning(outDictSetOk, "语句位置 set 配套", "键类型不匹配")
+
+    var dictKeyOk = dirs.join(work, "dict_key_ok.leno")
+    files.write(dictKeyOk, @"main() {
+    Dict[string, int] d = {""a"": 1}
+    Dict[int, string] di = {1: ""x""}
+    print(_str(d.has(""a"")) + _str(di.has(1)))
+}
+")
+    var outDictKeyOk = ce.expect_ok(dictKeyOk, "匹配的键类型（防误报）", "truetrue")
+    ce.expect_no_warning(outDictKeyOk, "匹配的键类型", "键类型不匹配")
+
+    // ---- ㊸ 函数值调用的实参检查（此前多传/类型错都静默接受）----
+    var closureExtra = dirs.join(work, "closure_extra.leno")
+    files.write(closureExtra, @"main() {
+    var f = func(int a): int { return a }
+    print(_str(f(1, 2)))
+}
+")
+    ce.expect_error(closureExtra, "函数值多传实参 => 报错",
+        "多余的实参会被静默忽略", 3)
+
+    var closureType = dirs.join(work, "closure_type.leno")
+    files.write(closureType, @"main() {
+    var f = func(int a): int { return a }
+    print(_str(f(""x"")))
+}
+")
+    ce.expect_error(closureType, "函数值实参类型错 => 报错",
+        "第 1 个参数类型不匹配", 3)
+
+    // ㊸b 防误报：正常调用（含具名函数直调时的默认值少传）照常可用
+    var closureOk = dirs.join(work, "closure_ok.leno")
+    files.write(closureOk, @"func g(int a, int b = 2): int { return a + b }
+main() {
+    var h = func(int x): int { return x * 2 }
+    print(_str(g(1)) + _str(h(3)))
+}
+")
+    ce.expect_ok(closureOk, "具名函数默认值少传 + 闭包正常调用（防误报）", "36")
+
+    // ---- ㊹ for 头类型检查：步长非数字 / 上限是 bool/null ----
+    var forBadStep = dirs.join(work, "for_bad_step.leno")
+    files.write(forBadStep, @"main() {
+    for 0:10:""x"" to i { print(_str(i)) }
+}
+")
+    ce.expect_error(forBadStep, "for 步长是字符串 => 报错（此前静默 0 次）",
+        "for 的步长必须是数字", 2)
+
+    var forBool = dirs.join(work, "for_bool.leno")
+    files.write(forBool, @"main() {
+    for true to i { print(_str(i)) }
+}
+")
+    ce.expect_warning(forBool, "for 上限是 bool => 警告空循环",
+        "for 的上限是 'bool'", 2)
+
+    var forNull = dirs.join(work, "for_null.leno")
+    files.write(forNull, @"main() {
+    for null to i { print(_str(i)) }
+}
+")
+    // ★ 2026-11-09：文案跟着 VM 语义改了 —— `for null to i` 是**容器遍历**（start==NULL），
+    //   VM 从 2026-11-08 起对 null 容器直接抛运行时错误，不再是"静默 0 次"⇒
+    //   编译期这句提示必须说"运行时会报错"，不能再说"一次都不执行"（旧口径会误导 ✗）
+    ce.expect_warning(forNull, "for 遍历对象是 null => 提示运行时会报错",
+        "for 的遍历对象是 'null'", 2)
+
+    // ㊹b 防误报：字符串遍历（按字符）、浮点范围、容器遍历都照常可用
+    var forOk = dirs.join(work, "for_ok.leno")
+    files.write(forOk, @"main() {
+    var chars = """"
+    for ""abc"" to ch { chars = chars + ch }
+    var sum = 0
+    for 0.5:2.5 to f { sum = sum + _int(f) }
+    Array[int] arr = [1, 2]
+    var cnt = 0
+    for arr to v { cnt = cnt + v }
+    print(chars + _str(sum) + _str(cnt))
+}
+")
+    var outForOk = ce.expect_ok(forOk, "字符串/浮点/容器遍历（防误报）", "abc33")
+    ce.expect_no_warning(outForOk, "字符串/浮点/容器遍历", "空循环")
+
+    // ---- ㊺ 函数类型声明里的未定义类型（此前 `func(int): Nope` 零诊断）----
+    var funcTypeBad = dirs.join(work, "func_type_bad.leno")
+    files.write(funcTypeBad, @"main() {
+    func(int): Nope f = null
+    print(""x"")
+}
+")
+    ce.expect_error(funcTypeBad, "函数类型返回未定义类型 => 报错",
+        "函数类型声明里的类型 'Nope' 未定义", 2)
+
+    // ㊺b 防误报：正常函数类型声明与闭包赋值照常可用
+    var funcTypeOk = dirs.join(work, "func_type_ok.leno")
+    files.write(funcTypeOk, @"func g(int a): int { return a }
+main() {
+    func(int): int f = g
+    var h = func(int a): int { return a + 1 }
+    print(_str(f(1)) + _str(h(2)))
+}
+")
+    var outFuncTypeOk = ce.expect_ok(funcTypeOk, "正常函数类型声明（防误报）", "13")
+    ce.expect_no_warning(outFuncTypeOk, "正常函数类型声明", "未定义")
+
+    // ---- ㊻ 解构右侧字面量的形状检查（此前缺键静默拿到 null / 元素不足运行期越界）----
+    var dictDestructMissing = dirs.join(work, "destruct_dict_missing.leno")
+    files.write(dictDestructMissing, @"main() {
+    var{""a"": int}(a) = {""b"": 1}
+    print(_str(a))
+}
+")
+    ce.expect_error(dictDestructMissing, "字典解构缺键 => 报错（此前静默 null）",
+        "字典解构的键 'a' 不在右侧字典字面量里", 2)
+
+    var arrDestructShort = dirs.join(work, "destruct_arr_short.leno")
+    files.write(arrDestructShort, @"main() {
+    var[int, int](a, b) = [1]
+    print(_str(a) + _str(b))
+}
+")
+    ce.expect_error(arrDestructShort, "数组解构元素不足 => 报错（此前运行期索引越界）",
+        "右侧数组字面量只有 1 个元素", 2)
+
+    // ㊻b 防误报：缺键但有默认值、元素正好够、右侧是变量（形状未知）都照常可用
+    var dictDestructDefault = dirs.join(work, "destruct_dict_default.leno")
+    files.write(dictDestructDefault, @"main() {
+    var{""a"": int = 5}(a) = {""b"": 1}
+    var[int, int](x, y) = [1, 2]
+    var src = {""b"": 1}
+    var{""a"": int}(c) = src
+    print(_str(a) + _str(x + y) + _str(c))
+}
+")
+    var outDictDefault = ce.expect_ok(dictDestructDefault, "缺键带默认值 + 元素正好 + 右侧变量（防误报）", "53")
+    ce.expect_no_warning(outDictDefault, "缺键带默认值 + 元素正好 + 右侧变量", "解构")
+
+    // ---- ㊼ 多返回值返回类型的错误写法：逗号分隔 / 圆括号元组（此前各刷 5~6 条级联）----
+    var retComma = dirs.join(work, "ret_comma.leno")
+    files.write(retComma, @"func pair(): int, int { return 1, 2 }
+main() {
+    var[int, int](a, b) = pair()
+    print(_str(a) + _str(b))
+}
+")
+    var outRetComma = ce.expect_error(retComma, "返回类型逗号分隔 => 单条定向报错",
+        "多返回值的返回类型要写成**方括号**", 1)
+    ce.expect_no_warning(outRetComma, "返回类型逗号分隔", "字典解构")
+
+    var retParen = dirs.join(work, "ret_paren.leno")
+    files.write(retParen, @"func pair(): (int, int) { return 1, 2 }
+main() {
+    var[int, int](a, b) = pair()
+    print(_str(a) + _str(b))
+}
+")
+    var outRetParen = ce.expect_error(retParen, "返回类型圆括号元组 => 单条定向报错",
+        "不是圆括号元组", 1)
+    ce.expect_no_warning(outRetParen, "返回类型圆括号元组", "块没有闭合")
+
+    // ㊼b 防误报：方括号多返回值写法照常可用
+    var retBracket = dirs.join(work, "ret_bracket.leno")
+    files.write(retBracket, @"func pair(): [int, int] { return 1, 2 }
+main() {
+    var[int, int](a, b) = pair()
+    print(_str(a) + _str(b))
+}
+")
+    ce.expect_ok(retBracket, "方括号多返回值（防误报）", "12")
+
+    // ---- ㊽ for 的区间上限不是数字（`for 0:"a"`）此前零诊断、次数不可预期 ----
+    var forStrEnd = dirs.join(work, "for_str_end.leno")
+    files.write(forStrEnd, @"main() {
+    for 0:""a"" to i { print(_str(i)) }
+}
+")
+    var outForStrEnd = ce.expect_warning(forStrEnd, "for 0:\"a\" => 警告次数不可预期",
+        "for 的上限是 'string'", 2)
+    ce.expect_no_warning(outForStrEnd, "for 0:\"a\"", "循环体")
+
+    // ㊽b 防误报：容器遍历（`for 集合 to 变量`）与数字区间都不得报
+    var forIterOk = dirs.join(work, "for_iter_ok.leno")
+    files.write(forIterOk, @"main() {
+    Array[int] arr = [1, 2]
+    var sum = 0
+    for arr to v { sum = sum + v }
+    for 1:2 to i { sum = sum + i }
+    print(_str(sum))
+}
+")
+    var outForIterOk = ce.expect_ok(forIterOk, "容器遍历 + 数字区间（防误报）", "6")
+    ce.expect_no_warning(outForIterOk, "容器遍历 + 数字区间", "for 的上限")
+
+    // ---- ㊾ 把 void 函数的结果赋给变量（此前静默 null）----
+    var voidAssign = dirs.join(work, "void_assign.leno")
+    files.write(voidAssign, @"func f(): void { }
+main() {
+    var x = f()
+    print(_str(x))
+}
+")
+    ce.expect_warning(voidAssign, "void 函数结果赋给变量 => 警告恒为 null",
+        "把 void 函数的结果赋给变量", 3)
+
+    // ㊾b 防误报：null 字面量 / 有返回值的函数 / Dict.get(键, null) 都不得报
+    var voidOk = dirs.join(work, "void_ok.leno")
+    files.write(voidOk, @"func g(): int { return 1 }
+main() {
+    var a = null
+    var b = g()
+    Dict[string, any] d = {""k"": 1}
+    var v = d.get(""k"", null)
+    print(_str(b) + _str(v))
+}
+")
+    var outVoidOk = ce.expect_ok(voidOk, "null 字面量 + 有返回值 + Dict.get(键, null)（防误报）", "11")
+    ce.expect_no_warning(outVoidOk, "null 字面量 + 有返回值 + Dict.get", "void 函数的结果")
+
+    // ---- ㊿ 同一别名 import 两个不同的原生模块（此前静默：第二个 import 等于没写）----
+    var dupNativeAlias = dirs.join(work, "dup_native_alias.leno")
+    files.write(dupNativeAlias, @"import ""strings"" as s
+import ""arrays"" as s
+main() { print(s.trim("" x "")) }
+")
+    ce.expect_error(dupNativeAlias, "原生模块别名重复（不同模块）=> 报错",
+        "模块别名 's' 已被前面的 import 占用", 2)
+
+    // ㊿b 防误报：同一原生模块 import 两次（别名相同）照常可用
+    var sameNativeTwice = dirs.join(work, "same_native_twice.leno")
+    files.write(sameNativeTwice, @"import ""strings"" as s
+import ""strings"" as s
+main() { print(s.trim("" x "")) }
+")
+    ce.expect_ok(sameNativeTwice, "同一原生模块重复 import（防误报）", "x")
+
+    // ---- ㊿c `case 1..5` / `case 1...5`（Swift/Kotlin/Rust 区间习惯）----
+    //   此前报「小数点后面必须跟数字（1. 不是合法数字）—— 写 1.0」—— 指不到真因
+    //   （用户写的是区间，不是小数），后面还会跟一条「期望属性名」。
+    var caseDotdot = dirs.join(work, "case_dotdot.leno")
+    files.write(caseDotdot, @"main() {
+    var x = 1
+    switch x {
+        case 1..5 { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    var outDotdot = ce.expect_error(caseDotdot, "case 1..5 => 点名区间写法 ':'",
+        "数字后面不能紧跟 '..'", 4)
+    ce.expect_no_warning(outDotdot, "case 1..5 不再级联", "期望属性名")
+
+    var caseDotdot3 = dirs.join(work, "case_dotdot3.leno")
+    files.write(caseDotdot3, @"main() {
+    var x = 1
+    switch x {
+        case 1...5 { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    ce.expect_error(caseDotdot3, "case 1...5 => 同一条提示", "数字后面不能紧跟 '..'", 4)
+
+    // ---- ㊿d `case >= 3` / `case < 3`（C/其它语言的条件分支习惯）----
+    var caseCmp = dirs.join(work, "case_cmp.leno")
+    files.write(caseCmp, @"main() {
+    var x = 1
+    switch x {
+        case >= 3 { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    var outCmp = ce.expect_error(caseCmp, "case >= 3 => 点名改用 if",
+        "case 不支持比较运算符", 4)
+    ce.expect_no_warning(outCmp, "case >= 3 不再级联", "case 语句体必须用大括号")
+
+    // 防误报：正常的闭区间 case / 多值 case 照常工作
+    var caseOk = dirs.join(work, "case_range_ok.leno")
+    files.write(caseOk, @"main() {
+    var x = 2
+    switch x {
+        case 1:5 { print(""a"") }
+        case 6, 7 { print(""b"") }
+        default { print(""c"") }
+    }
+}
+")
+    ce.expect_ok(caseOk, "正常区间/多值 case（防误报）", "a")
+
+    // ---- ㊿e `func (...) { … }` 漏写函数名 ----
+    //   此前被当成"函数类型的变量声明" ⇒ `{` 落到解构声明 ⇒ 报「字典解构期望键名」
+    //   「期望变量名」一串，完全指不到真因。
+    var funcNoName = dirs.join(work, "func_no_name.leno")
+    files.write(funcNoName, @"func (): int { return 1 }
+main() { print(""m"") }
+")
+    var outNoName = ce.expect_error(funcNoName, "func (): int 漏函数名 => 定向提示",
+        "漏了函数名", 1)
+    ce.expect_no_warning(outNoName, "漏函数名不再级联", "字典解构")
+
+    var funcNoName2 = dirs.join(work, "func_no_name2.leno")
+    files.write(funcNoName2, @"func () { print(""x"") }
+main() { print(""m"") }
+")
+    ce.expect_error(funcNoName2, "func () 漏函数名 => 定向提示", "漏了函数名", 1)
+
+    // `func(int a)`：在**类型**里写了参数名（多半是想定义函数）
+    var funcTypeNamed = dirs.join(work, "func_type_named_param.leno")
+    files.write(funcTypeNamed, @"func (int a): int { return a }
+main() { print(""m"") }
+")
+    ce.expect_error(funcTypeNamed, "函数类型里写参数名 => 定向提示",
+        "函数类型只写参数**类型**", 1)
+
+    // 防误报：合法的函数类型变量声明 / 匿名函数（参数带类型名）照常
+    var funcTypeDeclOk = dirs.join(work, "func_type_ok.leno")
+    files.write(funcTypeDeclOk, @"func add1(int x): int { return x + 1 }
+main() {
+    var g = func(int x): int { return x + 1 }
+    func(int): int h = add1
+    print(_str(g(1)) + ""|"" + _str(h(2)))
+}
+")
+    ce.expect_ok(funcTypeDeclOk, "函数类型变量 / 匿名函数（防误报）", "2|3")
+
+    // ---- ㊿f 跨语言「继承」写法：struct B extends A / struct B : A ----
+    //   此前只报「期望 '{' 开始 struct 定义」，落点在 extends / ':' 上，看不出该怎么改。
+    var extStmt = dirs.join(work, "struct_extends.leno")
+    files.write(extStmt, @"struct A { int a = 0 }
+struct B extends A { int b = 0 }
+main() { print(""m"") }
+")
+    ce.expect_error(extStmt, "struct extends A => 点名没有继承",
+        "struct **没有继承**", 2)
+
+    var extColon = dirs.join(work, "struct_colon_base.leno")
+    files.write(extColon, @"struct A { int a = 0 }
+struct B : A { int b = 0 }
+main() { print(""m"") }
+")
+    ce.expect_error(extColon, "struct B : A => 点名没有继承",
+        "struct **没有继承**", 2)
+
+    var extImpl = dirs.join(work, "struct_implements.leno")
+    files.write(extImpl, @"face F { func f(): int }
+struct B implements F { int b = 0 }
+main() { print(""m"") }
+")
+    ce.expect_error(extImpl, "struct implements => 点名改用 impl",
+        "implements", 2)
+
+    // ---- ㊿g `switch x, y`（多表达式）----
+    //   此前只报「switch 语句体必须用大括号」，落点在 ',' 上，看不出真因。
+    var swComma = dirs.join(work, "switch_comma_subject.leno")
+    files.write(swComma, @"main() {
+    var x = 1
+    var y = 2
+    switch x, y {
+        case 1 { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    var outSwComma = ce.expect_error(swComma, "switch x, y => 点名只接受一个表达式",
+        "switch 只接受**一个**表达式", 4)
+    ce.expect_no_warning(outSwComma, "switch x, y 不再级联", "case` 只能写在 switch")
+
+    // ---- ㊿h 无括号的类型标注 catch：`catch string e` / `catch Error e` ----
+    //   此前只报「catch 语句体必须用大括号 {} 包裹」，落点在类型名上。
+    var catchTyped = dirs.join(work, "catch_typed_noparen.leno")
+    files.write(catchTyped, @"main() {
+    try { throw ""x"" } catch string e { print(e) }
+}
+")
+    ce.expect_error(catchTyped, "catch string e => 点名只写变量名",
+        "catch 只写**变量名**", 2)
+
+    var catchTyped2 = dirs.join(work, "catch_typed_noparen2.leno")
+    files.write(catchTyped2, @"main() {
+    try { throw ""x"" } catch Error e { print(e) }
+}
+")
+    ce.expect_error(catchTyped2, "catch Error e => 同一条提示",
+        "catch 只写**变量名**", 2)
+
+    // 正向对照：catch e / catch (e) 照常
+    var catchOk = dirs.join(work, "catch_plain_ok.leno")
+    files.write(catchOk, @"main() {
+    try { throw ""boom"" } catch e { print(""c:"" + e.msg) }
+}
+")
+    ce.expect_ok(catchOk, "catch e 照常", "c:boom")
+
+    // ---- ㊿i `case { … }`（case 后面没有值）----
+    //   此前报「字典键后面必须跟 ':'」+「case 语句体必须用大括号」，指不到真因。
+    var caseNoValue = dirs.join(work, "case_no_value.leno")
+    files.write(caseNoValue, @"main() {
+    var x = 1
+    switch x {
+        case { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    ce.expect_error(caseNoValue, "case 缺值 => 点名写值或 default",
+        "case 后面必须跟要匹配的值", 4)
+
+    // ---- ㊿j Kotlin `fun` / Java `public` `private` ----
+    var funKw = dirs.join(work, "kw_fun.leno")
+    files.write(funKw, @"fun f(): int { return 1 }
+main() { print(""m"") }
+")
+    ce.expect_error(funKw, "fun => 与 fn 合并点名", "没有 `fn` / `fun`", 1)
+
+    var publicKw = dirs.join(work, "kw_public.leno")
+    files.write(publicKw, @"public func f(): int { return 1 }
+main() { print(""m"") }
+")
+    ce.expect_error(publicKw, "public => 指向 export / pri",
+        "没有 `public` / `private`", 1)
+
+    var privateKw = dirs.join(work, "kw_private.leno")
+    files.write(privateKw, @"private func f(): int { return 1 }
+main() { print(""m"") }
+")
+    ce.expect_error(privateKw, "private => 指向 export / pri",
+        "没有 `public` / `private`", 1)
+
+    // 防误报：真有个叫 fun / public 的变量时（不在语句开头）不得拦
+    var funVarOk = dirs.join(work, "kw_fun_var_ok.leno")
+    files.write(funVarOk, @"main() {
+    var fun = 1
+    var public = 2
+    print(_str(fun + public))
+}
+")
+    ce.expect_ok(funVarOk, "名为 fun / public 的变量（防误报）", "3")
+
+    // ---- ㊿k Java/C# 类型别名：boolean / Integer / Double ----
+    var typeAlias = dirs.join(work, "type_alias_java.leno")
+    files.write(typeAlias, @"main() {
+    boolean b = true
+    print(_str(b))
+}
+")
+    ce.expect_error(typeAlias, "boolean => 提示 bool", "您是否想使用 'bool'", 2)
+
+    var typeAlias2 = dirs.join(work, "type_alias_java2.leno")
+    files.write(typeAlias2, @"main() {
+    Double x = 1.5
+    print(_str(x))
+}
+")
+    ce.expect_error(typeAlias2, "Double => 提示 float", "您是否想使用 'float'", 2)
+
+    var typeAlias3 = dirs.join(work, "type_alias_java3.leno")
+    files.write(typeAlias3, @"main() {
+    Integer n = 1
+    print(_str(n))
+}
+")
+    ce.expect_error(typeAlias3, "Integer => 提示 int", "您是否想使用 'int'", 2)
+
+    // ---- ㊿l Python `except` => 点名用 catch ----
+    var exceptKw = dirs.join(work, "kw_except.leno")
+    files.write(exceptKw, @"main() {
+    try { throw ""x"" } except e { print(""c"") }
+}
+")
+    ce.expect_error(exceptKw, "except => 指向 catch", "没有 `except`", 2)
+
+    // ---- ㊿m 尾置 `=>` 绑定没有可绑定的类型检查：定向报错（不再说"缺大括号"）----
+    check_bind_diag(work)
+
+    print("test_diag_parse_hints passed")
+}

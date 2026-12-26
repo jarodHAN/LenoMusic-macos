@@ -1,0 +1,156 @@
+// test_for_container_iter.leno —— 遍历容器：**写清楚走哪条路**（2026-11-25 改写）
+//
+// 历史（一天内推翻）：曾有一版让 `for c to v` 在语义期按**方法名**改写成
+// `c.to_array()` / `c.keys()` / `c.raw()`，让容器"直接可遍历"。删掉了 —— 编译器不该猜方法名：
+//   · 用户结构体只要碰巧有个 `raw()`（哪怕返回 int），`for f to v` 就被静默劫持
+//     （实测会变成 `for 7 to v`，遍历 0..6，不报错也不符合预期）；
+//   · 三个名字的优先级是纯约定，无处声明、无处检查。
+//
+// 现在的规则只有一条：本语言的 `for <struct> to k, v` **永远是字段遍历**。
+// 要遍历元素就写清楚（都是普通表达式，编译器零特判）：
+//   · `for st.raw() to v`       零分配 + 满速（raw 返回**内部数组本身**）
+//   · `for st.to_array() to v`  快照（循环体里改容器不影响本轮）
+//   · `var it = st.iter()`      游标（元素不连续的容器只能用它；实时视图）
+// 本文件把这些写法逐条钉住，并**反面钉住**"`for st to v` 不再被劫持"。
+import "Containers" as ct
+
+struct Plain {
+    int x = 0
+    int y = 0
+}
+
+// 反例夹具：有个同名 `raw()`，但返回 int（与迭代毫无关系）。
+// 旧实现会把它当"可迭代协议" ⇒ `for f to v` 变成 `for 7 to v`（遍历 0..6）。
+struct Clash {
+    int v = 0
+    func raw(): int { return 7 }
+}
+
+main() {
+    // ---------- Stack.raw()：栈底 → 栈顶，第二个变量是下标 ----------
+    var st = new ct.Stack[int]()
+    st.push(1); st.push(2); st.push(3)
+    Array[int] seen = []
+    for st.raw() to v { seen.add(v) }
+    assert_eq(seen.len(), 3, "Stack.raw 遍历 3 个")
+    assert_eq(seen[0], 1, "Stack.raw 从栈底开始")
+    assert_eq(seen[2], 3, "Stack.raw 到栈顶结束")
+
+    Array[int] idxs = []
+    for st.raw() to v, i { idxs.add(i) }
+    assert_eq(idxs.len(), 3, "带下标遍历个数")
+    assert_eq(idxs[0], 0, "第二个变量是下标（从 0 起）")
+    assert_eq(idxs[2], 2, "第二个变量是下标（到 len-1）")
+
+    // ---------- to_array()：快照语义（循环体里 pop 不影响本轮） ----------
+    var snap = new ct.Stack[int]()
+    snap.push(10); snap.push(20); snap.push(30)
+    int counted = 0
+    for snap.to_array() to v {
+        counted = counted + 1
+        snap.pop()                       // 快照版：本轮仍走满 3 次
+    }
+    assert_eq(counted, 3, "to_array 是快照：循环体里 pop 不影响本轮")
+    assert_eq(snap.len(), 0, "循环体里的 pop 确实生效了（容器空了）")
+
+    // ---------- Queue / Deque / PriorityQueue：都是 to_array() ----------
+    var q = new ct.Queue[int]()
+    q.push(7); q.push(8); q.push(9)
+    q.pop()                              // 7 出队
+    Array[int] qs = []
+    for q.to_array() to v { qs.add(v) }
+    assert_eq(qs.len(), 2, "Queue 遍历要扣掉已出队元素")
+    assert_eq(qs[0], 8, "Queue 从队首开始")
+
+    var dq = new ct.Deque[int]()
+    dq.push_back(1); dq.push_front(0); dq.push_back(2)
+    Array[int] ds = []
+    for dq.to_array() to v { ds.add(v) }
+    assert_eq(ds.len(), 3, "Deque 遍历 3 个")
+    assert_eq(ds[0], 0, "Deque 队首")
+    assert_eq(ds[2], 2, "Deque 队尾")
+
+    var pq = new ct.PriorityQueue[int](cmp = func(int a, int b): int {
+        if a > b { return -1 }
+        if a < b { return 1 }
+        return 0
+    })
+    pq.push(5); pq.push(1); pq.push(9)
+    int sum = 0
+    int cnt = 0
+    for pq.to_array() to v { sum = sum + v; cnt = cnt + 1 }
+    assert_eq(cnt, 3, "PriorityQueue 遍历元素个数")
+    assert_eq(sum, 15, "PriorityQueue 遍历不丢元素")
+
+    // ---------- 缓存：key 用 keys() ----------
+    var l = new ct.LRU[int](cap = 4)
+    l.put("a", 1); l.put("b", 2)
+    l.get("a", 0)                        // a 提升 ⇒ 顺序变成 b,a
+    Array[string] ks = []
+    for l.keys() to k { ks.add(k) }
+    assert_eq(ks.len(), 2, "LRU 遍历 key 个数")
+    assert_eq(ks[0], "b", "LRU 顺序 = 最久→最近（b 在前）")
+    assert_eq(ks[1], "a", "LRU 顺序 = 最久→最近（a 在后）")
+
+    var o = new ct.LRUO1[int](cap = 4)
+    o.put("p", 1); o.put("q", 2)
+    int kc = 0
+    for o.keys() to k { kc = kc + 1 }
+    assert_eq(kc, 2, "LRUO1 遍历 key 个数")
+
+    var c = new ct.ClockLRU[int](cap = 4)
+    c.put("x", 1); c.put("y", 2)
+    int cc = 0
+    for c.keys() to k { cc = cc + 1 }
+    assert_eq(cc, 2, "ClockLRU 遍历 key 个数")
+
+    // ---------- 游标：元素不连续的容器（Queue）也能零分配 ----------
+    var it = q.iter()
+    int viaIter = 0
+    while it.has_next() {
+        if it.next() is int => x { viaIter = viaIter + x }
+    }
+    assert_eq(viaIter, 17, "Queue.iter 累加 = 8+9")
+
+    // ---------- 反面：**没有 impl 协议**的 struct ⇒ 字段遍历（不许按名字猜） ----------
+    //   ⚠ Stack 现在 `impl Iterable`（见 test_iterable_face.leno），所以 `for st to v`
+    //     是**遍历元素**；这里要钉的是"不实现协议的结构体不会被任何方法名劫持"。
+    var clash = new Clash()
+    clash.v = 5
+    Array[string] clashFields = []
+    for clash to f { clashFields.add(f) }     // 旧实现这里会遍历 0..6
+    assert_eq(clashFields.len(), 1, "有同名 raw() 也不影响：仍是字段遍历")
+    assert_eq(clashFields[0], "v", "撞名夹具：字段名 v")
+
+    // ---------- 普通 struct 字段遍历（回归） ----------
+    var p = new Plain()
+    p.x = 11
+    p.y = 22
+    Array[string] fnames = []
+    for p to k { fnames.add(k) }
+    assert_eq(fnames.len(), 2, "普通 struct 遍历字段个数")
+    assert_eq(fnames[0], "x", "普通 struct 第一个字段")
+
+    // ---------- 循环体里 break / continue 照常 ----------
+    int stopped = 0
+    for st.raw() to v {
+        if v == 2 { break }
+        stopped = stopped + 1
+    }
+    assert_eq(stopped, 1, "遍历里 break 生效")
+
+    int skipped = 0
+    for st.raw() to v {
+        if v == 2 { continue }
+        skipped = skipped + 1
+    }
+    assert_eq(skipped, 2, "遍历里 continue 生效")
+
+    // ---------- 空容器：0 次 ----------
+    var empty = new ct.Stack[int]()
+    int zero = 0
+    for empty.raw() to v { zero = zero + 1 }
+    assert_eq(zero, 0, "空容器一次都不进")
+
+    print("test_for_container_iter passed")
+}

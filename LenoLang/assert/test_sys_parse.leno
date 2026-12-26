@@ -1,0 +1,350 @@
+// LenoSys 纯解析层回归（build\leno_module\LenoSys\lib\sys_parse.leno）
+//
+// ★ 这个用例是「Linux 侧逻辑的正确性证明」：
+//   Linux 后端要读的 /proc、df、.desktop、dpkg、xbel 全是文本 ⇒ 这里喂**造好的样例文本**，
+//   就能在 Windows 机器上把这些解析全部钉死 ✓（没有 Linux 机器也不再是盲区 ✓）
+import "../build/leno_module/LenoSys/lib/sys_parse.leno" as sp
+import jsons
+import strings
+
+main() {
+    print("=== LenoSys 解析层回归 ===")
+
+    // ---------- 通用小工具 ----------
+    var t = sp.tokens("a  b\tc")
+    assert_eq(t.len(), 3)
+    assert_eq(t[0], "a")
+    assert_eq(t[2], "c")
+
+    var ls = sp.split_lines("a\r\nb\n\nc")
+    assert_eq(ls.len(), 4)
+    assert_eq(ls[1], "b")
+    assert_eq(ls[2], "")
+
+    assert_eq(sp.last_index_of("a(b)c(d)", ")"), 7)
+    assert_eq(sp.last_index_of("abc", "z"), -1)
+    // ⚠ 起始位置是**字符索引**（不是字节索引）：多字节字符必须算 1 个 ✓
+    //   `中(a)文(a)` 的字符序列：中(0) ((1) a(2) )(3) 文(4) ((5) a(6) )(7) ⇒ 最后一个 'a' 在 6 ✓
+    assert_eq(sp.last_index_of("中(a)文(a)", "a"), 6)
+    assert_eq(sp.last_index_of(")))", ")"), 2)
+    assert_eq(sp.is_digit_line("  12 34"), true)
+    assert_eq(sp.is_digit_line("/dev/sda1 12"), false)
+    assert_eq(sp.is_number("60%"), false)
+    assert_eq(sp.is_number("60"), true)
+    assert_eq(sp.first_int_in("VmRSS:   1234 kB", -1), 1234)
+    assert_eq(sp.first_int_in("no digits here", -1), -1)
+    print("通用小工具 通过!")
+
+    // ---------- df（两种输出形态 + 失败形态）----------
+    var dA = sp.parse_df("   Size     Avail\n 1000000   400000\n")
+    assert_eq(dA.ok, true)
+    assert_eq(dA.total, 1000000)
+    assert_eq(dA.free, 400000)
+
+    // 普通 df：第 0 列是设备名、第 4 列 Use% 带百分号 ⇒ 都必须被正确绕开 ✓
+    var dB = sp.parse_df("Filesystem 1B-blocks Used Available Use% Mounted on\n/dev/sda1 1000000 600000 400000 60% /\n")
+    assert_eq(dB.ok, true)
+    assert_eq(dB.total, 1000000)
+    assert_eq(dB.free, 400000)
+
+    var dC = sp.parse_df("df: /nope: No such file or directory\n")
+    assert_eq(dC.ok, false)
+    print("df 解析 通过!")
+
+    // ---------- /proc/mounts 挂载点列表（回收站跨分区用）----------
+    // ★ 关键边界①：**挂载点可以含空格**，`/proc/mounts` 里写成 `\040` ⇒ 必须还原 ✓
+    //   （这正是放弃 `df -P` 的原因：那种挂载点会被按列切成 `amd64` ✗ —— 外挂盘卷标常带空格）
+    // ★ 关键边界②：设备名列自己也是路径（`/dev/sda1` / `/dev/loop0`）⇒ 只能取**第 1 列** ✓
+    var m1 = sp.parse_proc_mounts(
+        "sysfs /sys sysfs rw,nosuid 0 0\n" +
+        "/dev/sda3 / ext4 rw,relatime 0 0\n" +
+        "/dev/sr1 /media/cheng8214/Ubuntu\\04022.04.5\\040LTS\\040amd64 iso9660 ro 0 0\n" +
+        "proc /proc proc rw 0 0\n")
+    assert_eq(m1.len(), 4, "应取到 4 个挂载点（设备名不是挂载点 ✗）")
+    assert_eq(m1[0], "/sys")
+    assert_eq(m1[1], "/")
+    assert_eq(m1[2], "/media/cheng8214/Ubuntu 22.04.5 LTS amd64", "`\\040` 必须还原成空格")
+    assert_eq(m1[3], "/proc")
+
+    // 非 `/` 开头的第 1 列（swap 之类）必须被排除 ✓
+    var m2 = sp.parse_proc_mounts("/dev/sda4 none swap sw 0 0\n")
+    assert_eq(m2.len(), 0, "非绝对路径的挂载点应被排除")
+
+    // 重复挂载点（bind mount）⇒ 去重 ✓
+    var m3 = sp.parse_proc_mounts("/dev/sda3 / ext4 rw 0 0\n/dev/sda3 / ext4 rw 0 0\n")
+    assert_eq(m3.len(), 1, "重复挂载点应去重")
+
+    // 空串 / 行数不足 ⇒ 空列表（不抛 ✓）
+    assert_eq(sp.parse_proc_mounts("").len(), 0)
+    assert_eq(sp.parse_proc_mounts("onlyone\n").len(), 0)
+
+    // 转义还原单测：`\040`→空格、`\134`→反斜杠、非法转义**原样保留**（不静默丢字符 ✓）
+    assert_eq(sp.unescape_mount("/a\\040b"), "/a b")
+    assert_eq(sp.unescape_mount("/a\\134b"), "/a\\b")
+    assert_eq(sp.unescape_mount("/a\\04b"), "/a\\04b", "不足 3 位八进制 ⇒ 原样")
+    assert_eq(sp.unescape_mount("/a\\999"), "/a\\999", "非八进制数字 ⇒ 原样")
+    assert_eq(sp.unescape_mount("/末尾反斜杠\\"), "/末尾反斜杠\\", "结尾反斜杠 ⇒ 原样（不越界 ✓）")
+    // 多字节 UTF-8（中文卷标）：逐**字节**处理 ⇒ 中文必须原样来回 ✓
+    assert_eq(sp.unescape_mount("/media/我的\\040U盘"), "/media/我的 U盘")
+    print("proc/mounts 挂载点解析 通过!")
+
+    // ---------- 路径归属哪个挂载点（跨分区回收站靠它挑目录）----------
+    // ★ 关键边界①：挂载点会**嵌套** ⇒ 必须取**最长**前缀（否则文件被判到外层分区 ⇒ 回收站建错 ✗）
+    // ★ 关键边界②：**边界敏感** —— 纯 starts_with 会把 `/run/user/1000` 当成 `/run/user/10` 的子树 ✗
+    Array[string] mnts = ["/", "/media/x", "/run/user/10", "/run/user/1000"]
+    assert_eq(sp.mount_of(mnts, "/run/user/1000/tmp/a"), "/run/user/1000", "必须取最长前缀")
+    assert_eq(sp.mount_of(mnts, "/run/user/10/tmp/a"), "/run/user/10")
+    assert_eq(sp.mount_of(mnts, "/media/x/disk/f.txt"), "/media/x", "U 盘上的文件归该挂载点")
+    assert_eq(sp.mount_of(mnts, "/etc/hosts"), "/", "家目录那类路径落在根分区")
+    assert_eq(sp.mount_of(mnts, "/media/x"), "/media/x", "路径恰是挂载点本身 ⇒ 也算命中")
+    //   兄弟目录不得互相命中（这条就是 `path_under` 存在的理由 ✓）
+    assert_eq(sp.mount_of(["/", "/run/user/10"], "/run/user/1000/f"), "/", "`/run/user/10` 不该命中 `/run/user/1000`")
+    assert_eq(sp.path_under("/run/user/1000/f", "/run/user/10"), false)
+    assert_eq(sp.path_under("/run/user/10/f", "/run/user/10"), true)
+    assert_eq(sp.path_under("/run/user/10", "/run/user/10"), true, "自身算命中")
+    assert_eq(sp.path_under("/run/userx", "/run/user"), false, "同前缀但不是子路径 ⇒ 不命中")
+    //   退化输入：空表 / 空串 ⇒ ""/false（不抛 ✓）
+    assert_eq(sp.mount_of([], "/a/b"), "", "空挂载点表 ⇒ 判不出（调用方须如实报错 ✓）")
+    assert_eq(sp.path_under("", "/"), false)
+    assert_eq(sp.path_under("/a", ""), false)
+    print("挂载点归属解析 通过!")
+
+    // ---------- /etc/os-release（发行版信息）----------
+    // ★ 关键点①：值**多半带引号** ⇒ 必须剥掉成对的（否则界面上会显示 `"Ubuntu 22.04"` ✗）
+    // ★ 关键点②：不成对的引号 / 畸形行 ⇒ **原样**（不猜 ✓）
+    var o1 = sp.parse_os_release(
+        "# 注释行\nNAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 22.04.5 LTS\"\nID=ubuntu\nVERSION_ID=\"22.04\"\n")
+    assert_eq(o1.ok, true)
+    assert_eq(o1.pretty, "Ubuntu 22.04.5 LTS", "引号必须剥掉")
+    assert_eq(o1.id, "ubuntu")
+    assert_eq(o1.version, "22.04")
+
+    //   单引号也要认；不带引号的值原样 ✓
+    var o2 = sp.parse_os_release("PRETTY_NAME='Arch Linux'\n")
+    assert_eq(o2.pretty, "Arch Linux")
+    //   只有 ID、没有 PRETTY_NAME ⇒ 拿 ID 顶上（真值，不是编的 ✓）
+    var o3 = sp.parse_os_release("ID=alpine\n")
+    assert_eq(o3.ok, true)
+    assert_eq(o3.pretty, "alpine", "缺 PRETTY_NAME ⇒ 用 ID 顶上")
+    //   空文本 / 无相关键 ⇒ ok=false（不抛 ✓）
+    assert_eq(sp.parse_os_release("").ok, false)
+    assert_eq(sp.parse_os_release("NAME=NoPretty\n").ok, false)
+    //   不成对引号 ⇒ 原样（不猜 ✓）
+    assert_eq(sp.unquote("\"half"), "\"half")
+    assert_eq(sp.unquote("x"), "x")
+    print("os-release 解析 通过!")
+
+    // ---------- /proc/cpuinfo（型号 + 逻辑核数）----------
+    var c1 = sp.parse_cpuinfo("processor\t: 0\nmodel name\t: Intel(R) Core(TM) i7-9700\n\nprocessor\t: 1\nmodel name\t: Intel(R) Core(TM) i7-9700\n")
+    assert_eq(c1.ok, true)
+    assert_eq(c1.count, 2, "核数 = `processor` 行数")
+    assert_eq(c1.model, "Intel(R) Core(TM) i7-9700", "取第一个型号即可（多核会重复 ✓）")
+    //   ★ ARM 形态：没有 `model name`，用 `Processor` / `Hardware` ⇒ 型号能取到、核数照样准 ✓
+    var c2 = sp.parse_cpuinfo("processor\t: 0\nProcessor\t: ARMv8 Processor rev 1\n\nprocessor\t: 1\n")
+    assert_eq(c2.count, 2, "ARM 侧核数必须照样数对")
+    assert_eq(c2.model, "ARMv8 Processor rev 1", "ARM 的等价位字段也要认")
+    //   空 / 只有别的字段 ⇒ ok=false（不抛 ✓）
+    assert_eq(sp.parse_cpuinfo("").ok, false)
+    assert_eq(sp.parse_cpuinfo("bogomips : 6000\n").ok, false)
+    print("cpuinfo 解析 通过!")
+
+    // ---------- /proc/meminfo（物理内存）----------
+    //   ⚠ 变量名别用 `m1`/`m2`：本文件前面（挂载点那节）已经用过了 ⇒ 会撞"重复定义" ✗
+    var mi1 = sp.parse_meminfo("MemTotal:        4041932 kB\nMemFree:          112345 kB\nMemAvailable:    3985532 kB\nBuffers:  34 kB\n")
+    assert_eq(mi1.ok, true)
+    assert_eq(mi1.totalKb, 4041932)
+    assert_eq(mi1.availKb, 3985532, "优先用 MemAvailable（口径是'还能拿来用' ✓）")
+    assert_eq(mi1.fallback, false)
+    //   ★ 关键边界：老内核 / 容器**没有 MemAvailable** ⇒ 降级到 MemFree，并**如实标记** fallback ✓
+    //     （这两个数口径不同 ⇒ 不能让调用方以为拿到的是一样的东西 ✗）
+    var mi2 = sp.parse_meminfo("MemTotal:  4041932 kB\nMemFree:  112345 kB\n")
+    assert_eq(mi2.totalKb, 4041932)
+    assert_eq(mi2.availKb, 112345, "缺 MemAvailable ⇒ 退回 MemFree")
+    assert_eq(mi2.fallback, true, "降级必须被标出来（口径不同 ✗）")
+    //   MemFree 也没有 ⇒ 留 0（不编 ✓）
+    assert_eq(sp.parse_meminfo("MemTotal: 100 kB\n").availKb, 0)
+    assert_eq(sp.parse_meminfo("").ok, false)
+    print("meminfo 解析 通过!")
+
+    // ---------- .trashinfo（回收站账本，listTrash 用）----------
+    // ★ 关键点①：`Path` 是**百分号编码**的 ⇒ 必须解码，否则 `%20`/`%E4%B8%AD` 会留在路径里
+    //   （拿去"还原/打开"必然打不开 ✗）
+    var t1 = sp.parse_trashinfo("[Trash Info]\nPath=/home/u/My%20File.txt\nDeletionDate=2026-10-01T12:34:56\n")
+    assert_eq(t1.ok, true)
+    assert_eq(t1.path, "/home/u/My File.txt", "Path 必须解码（%20 → 空格）")
+    assert_eq(t1.deletedAt, "2026-10-01T12:34:56")
+
+    //   多字节 UTF-8（中文文件名）同样要还原对 ✓
+    var t2 = sp.parse_trashinfo("[Trash Info]\nPath=/home/u/%E4%B8%AD%E6%96%87.txt\n")
+    assert_eq(t2.path, "/home/u/中文.txt", "UTF-8 百分号编码也必须逐字节还原")
+
+    // ★ 关键点②：缺 `Path` ⇒ **ok=false**（没账本就别猜路径 ✗）
+    var t3 = sp.parse_trashinfo("[Trash Info]\nDeletionDate=2026-10-01T12:34:56\n")
+    assert_eq(t3.ok, false, "没有 Path ⇒ 不猜（调用方据此跳过该条目）")
+
+    // ★ 关键点③：只认 `[Trash Info]` 段 —— 别的段里的 `Path=` 不算数（与 desktop 解析同风格 ✓）
+    var t4 = sp.parse_trashinfo("[Desktop Entry]\nPath=/should/not/count\n")
+    assert_eq(t4.ok, false, "非 `[Trash Info]` 段里的键必须无效")
+
+    //   空文本 / 只有段头 ⇒ 不抛、ok=false ✓
+    assert_eq(sp.parse_trashinfo("").ok, false)
+    assert_eq(sp.parse_trashinfo("[Trash Info]\n").ok, false)
+    print(".trashinfo 解析 通过!")
+
+    // ---------- /proc/<pid>/stat ----------
+    // ⚠ 关键边界：comm 里**带空格和括号** ⇒ 必须按最后一个 ')' 切（按第一个切会错位 ✗）
+    //   后半段共 22 段：state(0) ppid(1) … rss(21) ✓
+    var p = sp.parse_proc_stat("1234 (my proc (x)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 4096")
+    assert_eq(p.ok, true)
+    assert_eq(p.pid, 1234)
+    assert_eq(p.name, "my proc (x)")
+    assert_eq(p.state, "S")
+    assert_eq(p.ppid, 1)
+    assert_eq(p.rssPages, 4096)
+
+    var pBad = sp.parse_proc_stat("not a stat line")
+    assert_eq(pBad.ok, false)
+    print("proc stat 解析 通过!")
+
+    // ---------- /proc/<pid>/status（VmRSS 而非 VmSize ✓）----------
+    var st = "Name:\tbash\nVmSize:\t 999999 kB\nVmRSS:\t  1234 kB\nThreads:\t1\n"
+    assert_eq(sp.parse_proc_status_mem(st), 1234)
+    assert_eq(sp.parse_proc_status_mem("Name:\tbash\n"), -1)
+    print("proc status 解析 通过!")
+
+    // ---------- .desktop（本地化键 / Hidden / 注释）----------
+    var de = "[Desktop Entry]\n# 注释行\nType=Application\nName=Foo\nName[zh_CN]=福\nExec=/usr/bin/foo --bar %U\nHidden=false\n"
+    var e = sp.parse_desktop_entry(de)
+    assert_eq(e.ok, true)
+    assert_eq(e.name, "Foo")
+    assert_eq(e.execLine, "/usr/bin/foo --bar %U")
+    assert_eq(e.hidden, false)
+
+    var e2 = sp.parse_desktop_entry("[Desktop Entry]\nName=Bar\nExec=/bin/bar\nHidden=true\n")
+    assert_eq(e2.hidden, true)
+
+    // 非 [Desktop Entry] 段里的键不算 ⇒ 段切换必须被正确跟踪 ✓
+    var e3 = sp.parse_desktop_entry("[Other]\nName=Nope\n")
+    assert_eq(e3.ok, false)
+    print("desktop 解析 通过!")
+
+    // ---------- dpkg status（只收 install ok installed ✓）----------
+    var dpkg = "Package: aaa\nStatus: install ok installed\nVersion: 1.0\nMaintainer: A <a@x>\nArchitecture: amd64\n\nPackage: bbb\nStatus: deinstall ok config-files\nVersion: 2.0\n\nPackage: ccc\nStatus: install ok installed\nVersion: 3.0\n"
+    var pkgs = sp.parse_dpkg_status(dpkg)
+    assert_eq(pkgs.len(), 2)
+    assert_eq(jsons.get_str(pkgs[0], "name", ""), "aaa")
+    assert_eq(jsons.get_str(pkgs[0], "version", ""), "1.0")
+    assert_eq(jsons.get_str(pkgs[1], "name", ""), "ccc")
+    print("dpkg 解析 通过!")
+
+    // ---------- xbel（最近文件：非 file:// 跳过、去重、百分号解码 ✓）----------
+    var xbel = "<xbel>\n<bookmark href=\"file:///home/u/a.txt\" added=\"x\"/>\n<bookmark href=\"file:///home/u/a.txt\"/>\n<bookmark href=\"http://example.com/\"/>\n<bookmark href=\"file:///home/u/%E4%B8%AD%E6%96%87.txt\"/>\n</xbel>\n"
+    var rec = sp.parse_xbel_recents(xbel, 10)
+    assert_eq(rec.len(), 2)
+    assert_eq(rec[0], "/home/u/a.txt")
+    assert_eq(rec[1], "/home/u/中文.txt")
+    assert_eq(sp.parse_xbel_recents(xbel, 1).len(), 1)
+    print("xbel 解析 通过!")
+
+    // ---------- 百分号编解码 ----------
+    assert_eq(sp.percent_decode("%E4%B8%AD%E6%96%87"), "中文")
+    assert_eq(sp.percent_decode("a%20b"), "a b")
+    assert_eq(sp.percent_decode("100%25"), "100%")
+    assert_eq(sp.percent_decode("原样"), "原样")
+    assert_eq(sp.percent_encode("中文"), "%E4%B8%AD%E6%96%87")
+    assert_eq(sp.percent_encode("a b"), "a%20b")
+    assert_eq(sp.percent_encode("a/b"), "a/b")
+    // 往返一次必须恒等 ✓
+    string rt = "带 空格/和+号#井号.txt"
+    assert_eq(sp.percent_decode(sp.percent_encode(rt)), rt)
+    print("百分号编解码 通过!")
+
+    // ---------- file:// → 路径 ----------
+    assert_eq(sp.file_uri_to_path("file:///home/u/%E4%B8%AD.txt"), "/home/u/中.txt")
+    assert_eq(sp.file_uri_to_path("file:///C:/x%20y"), "C:/x y")
+    assert_eq(sp.file_uri_to_path("http://example.com/a"), "")
+    print("file:// 解析 通过!")
+
+    // ---------- shell 引号 / kill 命令 ----------
+    assert_eq(sp.sh_quote("/tmp/a b"), "'/tmp/a b'")
+    assert_eq(sp.sh_quote("a'b"), "'a'\\''b'")
+    assert_eq(sp.build_kill_cmd(42, false), "kill -TERM 42")
+    assert_eq(sp.build_kill_cmd(42, true), "kill -9 42")
+    print("shell 引号 通过!")
+
+    // ---------- Windows：whoami /user 的 SID（回收站按 SID 找目录 ✓）----------
+    //   ★ 样本 = **本机实测输出**（含表头、分隔线、`域\用户` 前缀）⇒ 判据必须能穿过这些噪音 ✓
+    var who = "USER INFORMATION\n----------------\n\nUser Name                     SID\n"
+            + "============================= =============================================\n"
+            + "desktop-g9snlii\\administrator S-1-5-21-3292028396-4221411052-2427840571-500\n"
+    assert_eq(sp.parse_whoami_sid(who), "S-1-5-21-3292028396-4221411052-2427840571-500")
+    assert_eq(sp.parse_whoami_sid("no sid in here\n"), "", "找不到 ⇒ 空（**不猜** ✓）")
+    assert_eq(sp.parse_whoami_sid(""), "")
+
+    // ---------- Windows：回收站 `$I` 账本（**二进制**）----------
+    //   ★ 样本 = 本机 `C:\$Recycle.Bin\<SID>\$I0UFLFU` 的**真实 82 字节**
+    //     偏移：版本(0..4) 补零(4..8) 大小(8..16) FILETIME(16..24) 路径长度(24..28) 路径(28..)
+    //   ⚠ 路径长度字段（偏移 24）实测是"**UTF-16 单元数（含结尾 NUL）**"：24 + 27*2 = 82 ✓
+    //     （网上"字节数"那套说法对不上 —— 这正是把它抽成纯函数、用真实样本钉死的原因 ✓）
+    Array[int] ri = [2,0,0,0, 0,0,0,0, 21,89,159,3, 0,0,0,0, 128,55,238,88, 237,233,220,1, 27,0,0,0]
+    var riTail = _u16le("C:\\Program Files (x86)\\Doc")
+    for riTail to b { ri.add(b) }
+    var it = sp.parse_recycle_item(strings.from_bytes(ri))
+    assert_eq(it.ok, true)
+    assert_eq(it.version, 2)
+    assert_eq(it.sizeBytes, 60774677, "大小 = 0x039F5915")
+    assert_eq(it.path, "C:\\Program Files (x86)\\Doc", "原路径必须逐字还原")
+    //   删除时间：**不写死秒数**（那是机器相关值 ✗），但必须落在一个真实时间区间里 ✓
+    //   ⚠ Dict 取出来的字段是 any ⇒ 参与大小比较前要 `_int()` 收一下（直接比会被检查器拦 ✓）
+    int delSec = _int(it.deletedAtSec)
+    assert_true(delSec > 1700000000 and delSec < 1800000000,
+                "FILETIME → Unix 秒该是 2023..2027 之间的一个时间（实际 " + _str(delSec) + "）")
+
+    //   结构不认识（太短 / 空）⇒ ok=false（调用方据此跳过该条目，**不猜** ✓）
+    assert_eq(sp.parse_recycle_item("").ok, false)
+    assert_eq(sp.parse_recycle_item(strings.from_bytes([2, 0])).ok, false)
+    //   版本 1（老系统）：没有长度字段，路径从偏移 **24** 起 ✓
+    Array[int] r1 = [1,0,0,0, 0,0,0,0, 9,0,0,0,0,0,0,0, 128,55,238,88, 237,233,220,1]
+    var r1Tail = _u16le("C:\\old.txt")
+    for r1Tail to b { r1.add(b) }
+    var it1 = sp.parse_recycle_item(strings.from_bytes(r1))
+    assert_eq(it1.version, 1)
+    assert_eq(it1.path, "C:\\old.txt", "版本 1 的路径从偏移 24 起 ✓")
+
+    //   FILETIME → Unix 秒：单位必须掐准（常数少写几个 0 会静默给出**看似合理**的时间 ✗）
+    assert_eq(sp.filetime_to_epoch(116444736000000000), 0, "1601→1970 的差值本身对应 epoch 0 ✓")
+    assert_eq(sp.filetime_to_epoch(116444736000000000 + 10000000), 1, "每 10^7 个 100ns = 1 秒 ✓")
+    assert_eq(sp.filetime_to_epoch(116444736000000000 + 1700000000 * 10000000), 1700000000)
+    assert_eq(sp.filetime_to_epoch(0), 0, "异常值 ⇒ 0（不返回负数 ✓）")
+
+    //   UTF-16LE → UTF-8 解码
+    assert_eq(sp.decode_utf16le([45, 78, 0, 0], 0, 0), "中", "单单元（BMP）⇒ 3 字节 UTF-8 ✓")
+    assert_eq(sp.decode_utf16le([61, 216, 0, 222, 0, 0], 0, 0), strings.from_bytes([240, 159, 152, 128]),
+              "代理对（U+1F600）⇒ 4 字节 UTF-8 ✓")
+    assert_eq(sp.decode_utf16le([65, 0, 0, 0, 66, 0], 0, 0), "A", "NUL 即停（后面的不该读出来 ✓）")
+    // ★ 2026-11-28 口径变更：孤立代理给 **U+FFFD**（此前是"跳过"）。
+    //   与内置 `bytes.decode_utf16le` 同一口径 —— 替换字符能在结果里看见"这里坏了"，
+    //   而"跳过"是静默丢字符；两者输出都是合法 UTF-8（不会产出 ED A0 80 那种坏字节 ✓）
+    assert_eq(sp.decode_utf16le([0, 216, 65, 0, 0, 0], 0, 0), "\uFFFD" + "A",
+              "孤立代理 ⇒ U+FFFD（不产出非法字节 ✓）")
+    assert_eq(sp.decode_utf16le([], 0, 0), "", "空 ⇒ 空（不抛 ✓）")
+    assert_eq(sp.decode_utf16le([65, 0, 66, 0], 0, 1), "A", "maxUnits 生效：只读 1 个单元 ✓")
+
+    print("Windows（whoami SID / 回收站 $I / FILETIME / UTF-16）通过!")
+
+    print("=== LenoSys 解析层：全部通过 ===")
+}
+
+// 把 ASCII 串转成 UTF-16LE 字节（构造 `$I` 样本用 ✓；本文件只测解析 ⇒ 够用即可 ✓）
+func _u16le(string s): Array[int] {
+    Array[int] out = []
+    int i = 0
+    while (i < strings.byte_len(s)) {
+        out.add(strings.byte(s, i))
+        out.add(0)
+        i = i + 1
+    }
+    out.add(0)
+    out.add(0)
+    return out
+}

@@ -1,0 +1,10 @@
+import "WebNet" as net
+import "web_charset" as cs
+import "Crypto" as crypto
+
+main() {
+    print("charset backend = " + cs.backend())
+    print("md5(abc) = " + crypto.md5("abc"))
+    var r = net.getWithRetry("https://www.baidu.com", 1, 100)
+    print("status=" + _str(r.statusCode) + " bytes=" + _str(r.totalSize) + " err=" + r.error)
+}
